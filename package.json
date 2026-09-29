@@ -38,7 +38,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/android-security-engineer/apkpureSkills.git"
+    "url": "git+https://github.com/android-security-engineer/ApkPureSkills.git"
   },
   "keywords": [
     "apkpure",
@@ -50,7 +50,7 @@
     "search",
     "app-store"
   ],
-  "homepage": "https://github.com/android-security-engineer/apkpureSkills#readme",
+  "homepage": "https://github.com/android-security-engineer/ApkPureSkills#readme",
   "dependencies": {
     "cheerio": "^1.0.0",
     "commander": "^12.1.0",

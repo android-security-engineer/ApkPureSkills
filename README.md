@@ -20,10 +20,10 @@ APKPure's app backend directly — verified working over a plain connection.
 
 ```bash
 # Add the marketplace
-claude plugin marketplace add android-security-engineer/apkpureSkills
+claude plugin marketplace add android-security-engineer/ApkPureSkills
 
 # Install the plugin
-claude plugin install apkpure@apkpureSkills
+claude plugin install apkpure@ApkPureSkills
 ```
 
 This installs the `apkpure` skill with 24 built-in workflows, slash commands, and auto-detection — directly inside Claude Code.
@@ -31,8 +31,8 @@ This installs the `apkpure` skill with 24 built-in workflows, slash commands, an
 ### From Source
 
 ```bash
-git clone https://github.com/android-security-engineer/apkpureSkills.git
-cd apkpureSkills
+git clone https://github.com/android-security-engineer/ApkPureSkills.git
+cd ApkPureSkills
 npm install && npm run build
 
 # Use the CLI directly
