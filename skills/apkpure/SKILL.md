@@ -18,8 +18,8 @@ see below).
 
 ```bash
 # Claude Code marketplace (recommended)
-claude plugin marketplace add android-security-engineer/apkpure-skills
-claude plugin install apkpure@apkpure-skills
+claude plugin marketplace add android-security-engineer/apkpureSkills
+claude plugin install apkpure@apkpureSkills
 ```
 
 > **Note:** The npm package name `apkpure` is taken by an unrelated project. Do not use `npm install -g apkpure` or `npx apkpure` — those will install a different package.
