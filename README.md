@@ -174,7 +174,13 @@ unreachable in your network, Android-default commands still work; only
 `versions`/`trending`/`-m web` are affected. Install `pip install curl_cffi`
 for the best website-channel reliability.
 
-**iOS:** not available — APKPure has no iOS store protocol to implement against.
+**iOS:** not available — APKPure has no iOS store protocol to implement against
+(the APKPure iOS app is a dual-install hub, not a store frontend of its own).
+Regardless of which iOS identifiers you borrow from it, there is no independent
+iOS backend result set to query. The mobile API below is reached with Android
+identifiers only. If you need an iOS-specific result set, use a dedicated iOS
+store (e.g. Apple's App Store API); this tool intentionally does not simulate
+one.
 
 ## Anti-Scraping / Cloudflare Bypass
 

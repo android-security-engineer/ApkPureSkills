@@ -29,7 +29,9 @@ Mode `web`: ScrapingClient only.
 Legacy aliases still accepted: `api` → `android`, `scraping` → `web`.
 
 `versions` and `trending` have no mobile-API equivalent and always use the web
-channel. iOS: not available — APKPure exposes no iOS store protocol.
+channel. iOS: not implemented — the APKPure iOS app exposes no independent store
+protocol, so there is no iOS result set to target (borrowing iOS identifiers for
+the mobile API would not change the queryable dataset).
 
 ## Anti-Scraping / Cloudflare Bypass
 
