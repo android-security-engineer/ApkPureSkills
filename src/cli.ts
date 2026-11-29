@@ -647,6 +647,9 @@ program
       const previous = readLastReport();
       regressions = diffReports(previous, report, new Map());
       report.regressions = regressions;
+      // Keep the summary flag consistent with the appended runtime check, or
+      // --json consumers see "ok: true" while a check reports "drift".
+      report.ok = report.checks.every((c) => c.status === "ok");
       if (opts.record) writeLastReport(report);
 
       if (opts.json) {

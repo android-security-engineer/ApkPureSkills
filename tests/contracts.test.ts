@@ -1,4 +1,12 @@
-import { describe, test, expect } from "vitest";
+import { describe, test, expect, beforeAll } from "vitest";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+// Point telemetry at a throwaway dir before the module reads APKPURE_STATE_DIR.
+beforeAll(() => {
+  process.env.APKPURE_STATE_DIR = mkdtempSync(join(tmpdir(), "apkpure-contracts-"));
+});
 import {
   evaluateContract,
   diffReports,

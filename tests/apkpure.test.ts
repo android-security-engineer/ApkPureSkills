@@ -1,4 +1,10 @@
 import { describe, test, expect, vi, beforeEach } from "vitest";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+// Keep drift telemetry out of the real ~/.apkpure during tests.
+process.env.APKPURE_STATE_DIR ??= mkdtempSync(join(tmpdir(), "apkpure-test-"));
 
 const mockSearch = vi.fn().mockResolvedValue({
   data: {

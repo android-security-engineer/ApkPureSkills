@@ -2803,8 +2803,15 @@ async function detectProxy() {
 import { appendFileSync, existsSync as existsSync3, mkdirSync as mkdirSync4, readFileSync as readFileSync4, writeFileSync } from "fs";
 import { homedir as homedir3 } from "os";
 import { join as join7 } from "path";
-var REPORT_DIR = join7(homedir3(), ".apkpure");
-var REPORT_PATH = join7(REPORT_DIR, "contract-report.json");
+function stateDir() {
+  return process.env.APKPURE_STATE_DIR?.trim() || join7(homedir3(), ".apkpure");
+}
+function reportPathInternal() {
+  return join7(stateDir(), "contract-report.json");
+}
+function driftLogPathInternal() {
+  return join7(stateDir(), "drift-events.jsonl");
+}
 function asRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value : null;
 }
@@ -2885,7 +2892,6 @@ function evaluateContract(input) {
   };
 }
 var pendingDrift = /* @__PURE__ */ new Map();
-var DRIFT_LOG_PATH = join7(REPORT_DIR, "drift-events.jsonl");
 var DRIFT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1e3;
 var RECUR_MULTIPLE = 3;
 function recordDrift(check, path, ...fields) {
@@ -2893,9 +2899,9 @@ function recordDrift(check, path, ...fields) {
   for (const field of fields) if (field) entry.fields.add(field);
   pendingDrift.set(check, entry);
   try {
-    mkdirSync4(REPORT_DIR, { recursive: true });
+    mkdirSync4(stateDir(), { recursive: true });
     const lines = fields.filter(Boolean).map((field) => JSON.stringify({ t: Date.now(), check, path, field }));
-    if (lines.length) appendFileSync(DRIFT_LOG_PATH, lines.join("\n") + "\n", "utf8");
+    if (lines.length) appendFileSync(driftLogPathInternal(), lines.join("\n") + "\n", "utf8");
   } catch {
   }
 }
@@ -2903,8 +2909,9 @@ function readRecurringDrift(now = Date.now()) {
   const counts = /* @__PURE__ */ new Map();
   let fresh = false;
   try {
-    if (!existsSync3(DRIFT_LOG_PATH)) return [];
-    const text = readFileSync4(DRIFT_LOG_PATH, "utf8");
+    const logPath = driftLogPathInternal();
+    if (!existsSync3(logPath)) return [];
+    const text = readFileSync4(logPath, "utf8");
     for (const line of text.split("\n")) {
       if (!line.trim()) continue;
       let rec;
@@ -2925,7 +2932,7 @@ function readRecurringDrift(now = Date.now()) {
       const kept = [...counts.values()];
       if (kept.length) {
         writeFileSync(
-          DRIFT_LOG_PATH,
+          logPath,
           kept.flatMap((e) => Array.from(
             { length: e.count },
             () => JSON.stringify({ t: now, check: e.check, path: e.path, field: e.field })
@@ -2933,7 +2940,7 @@ function readRecurringDrift(now = Date.now()) {
           "utf8"
         );
       } else {
-        writeFileSync(DRIFT_LOG_PATH, "", "utf8");
+        writeFileSync(logPath, "", "utf8");
       }
     }
   } catch {
@@ -2941,7 +2948,7 @@ function readRecurringDrift(now = Date.now()) {
   return [...counts.values()].filter((e) => e.count >= RECUR_MULTIPLE).sort((a, b) => b.count - a.count);
 }
 function driftLogPath() {
-  return DRIFT_LOG_PATH;
+  return driftLogPathInternal();
 }
 function takePendingDrift() {
   const out = [];
@@ -2959,14 +2966,16 @@ function peekPendingDrift() {
   return out;
 }
 function writeLastReport(report) {
-  mkdirSync4(REPORT_DIR, { recursive: true });
-  writeFileSync(REPORT_PATH, JSON.stringify(report, null, 2), "utf8");
-  return REPORT_PATH;
+  const path = reportPathInternal();
+  mkdirSync4(stateDir(), { recursive: true });
+  writeFileSync(path, JSON.stringify(report, null, 2), "utf8");
+  return path;
 }
 function readLastReport() {
   try {
-    if (!existsSync3(REPORT_PATH)) return null;
-    return JSON.parse(readFileSync4(REPORT_PATH, "utf8"));
+    const path = reportPathInternal();
+    if (!existsSync3(path)) return null;
+    return JSON.parse(readFileSync4(path, "utf8"));
   } catch {
     return null;
   }

@@ -56,8 +56,19 @@ export interface ContractReport {
   ok: boolean;
 }
 
-const REPORT_DIR = join(homedir(), ".apkpure");
-const REPORT_PATH = join(REPORT_DIR, "contract-report.json");
+// Override with APKPURE_STATE_DIR so tests (and sandboxes) never write into the
+// real ~/.apkpure — a polluted drift log would trip `contracts` on a healthy API.
+// Resolved lazily so a test can set APKPURE_STATE_DIR after import (and so a
+// sandbox can redirect at runtime) without needing a separate module instance.
+function stateDir(): string {
+  return process.env.APKPURE_STATE_DIR?.trim() || join(homedir(), ".apkpure");
+}
+function reportPathInternal(): string {
+  return join(stateDir(), "contract-report.json");
+}
+function driftLogPathInternal(): string {
+  return join(stateDir(), "drift-events.jsonl");
+}
 
 /** Paths a field lives at in an object tree, stopping at arrays. */
 export type JsonRecord = Record<string, unknown>;
@@ -191,7 +202,7 @@ const pendingDrift: Map<string, { path: string; fields: Set<string> }> = new Map
  * reads it, ages it per check (recurring misses = real drift, one-off = a
  * transient), and reaps entries with a heartbeat.
  */
-const DRIFT_LOG_PATH = join(REPORT_DIR, "drift-events.jsonl");
+
 const DRIFT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const RECUR_MULTIPLE = 3;
 
@@ -200,11 +211,11 @@ export function recordDrift(check: string, path: string, ...fields: string[]): v
   for (const field of fields) if (field) entry.fields.add(field);
   pendingDrift.set(check, entry);
   try {
-    mkdirSync(REPORT_DIR, { recursive: true });
+    mkdirSync(stateDir(), { recursive: true });
     const lines = fields
       .filter(Boolean)
       .map((field) => JSON.stringify({ t: Date.now(), check, path, field }));
-    if (lines.length) appendFileSync(DRIFT_LOG_PATH, lines.join("\n") + "\n", "utf8");
+    if (lines.length) appendFileSync(driftLogPathInternal(), lines.join("\n") + "\n", "utf8");
   } catch {
     // Telemetry must never break a real command.
   }
@@ -226,8 +237,9 @@ export function readRecurringDrift(now = Date.now()): RecurringDrift[] {
   const counts = new Map<string, RecurringDrift>();
   let fresh = false;
   try {
-    if (!existsSync(DRIFT_LOG_PATH)) return [];
-    const text = readFileSync(DRIFT_LOG_PATH, "utf8");
+    const logPath = driftLogPathInternal();
+    if (!existsSync(logPath)) return [];
+    const text = readFileSync(logPath, "utf8");
     for (const line of text.split("\n")) {
       if (!line.trim()) continue;
       let rec: { t?: number; check?: string; path?: string; field?: string };
@@ -244,14 +256,14 @@ export function readRecurringDrift(now = Date.now()): RecurringDrift[] {
       const kept = [...counts.values()];
       if (kept.length) {
         writeFileSync(
-          DRIFT_LOG_PATH,
+          logPath,
           kept.flatMap((e) => Array.from({ length: e.count }, () =>
             JSON.stringify({ t: now, check: e.check, path: e.path, field: e.field }),
           )).join("\n") + "\n",
           "utf8",
         );
       } else {
-        writeFileSync(DRIFT_LOG_PATH, "", "utf8");
+        writeFileSync(logPath, "", "utf8");
       }
     }
   } catch {
@@ -263,7 +275,7 @@ export function readRecurringDrift(now = Date.now()): RecurringDrift[] {
 }
 
 export function driftLogPath(): string {
-  return DRIFT_LOG_PATH;
+  return driftLogPathInternal();
 }
 
 export function takePendingDrift(): Array<{ check: string; path: string; field: string }> {
@@ -284,22 +296,24 @@ export function peekPendingDrift(): Array<{ check: string; path: string; field: 
 }
 
 export function writeLastReport(report: ContractReport): string {
-  mkdirSync(REPORT_DIR, { recursive: true });
-  writeFileSync(REPORT_PATH, JSON.stringify(report, null, 2), "utf8");
-  return REPORT_PATH;
+  const path = reportPathInternal();
+  mkdirSync(stateDir(), { recursive: true });
+  writeFileSync(path, JSON.stringify(report, null, 2), "utf8");
+  return path;
 }
 
 export function readLastReport(): ContractReport | null {
   try {
-    if (!existsSync(REPORT_PATH)) return null;
-    return JSON.parse(readFileSync(REPORT_PATH, "utf8")) as ContractReport;
+    const path = reportPathInternal();
+    if (!existsSync(path)) return null;
+    return JSON.parse(readFileSync(path, "utf8")) as ContractReport;
   } catch {
     return null;
   }
 }
 
 export function reportPath(): string {
-  return REPORT_PATH;
+  return reportPathInternal();
 }
 
 /**

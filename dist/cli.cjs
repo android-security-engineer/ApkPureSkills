@@ -49763,8 +49763,15 @@ async function detectProxy() {
 var import_node_fs7 = require("fs");
 var import_node_os6 = require("os");
 var import_node_path7 = require("path");
-var REPORT_DIR = (0, import_node_path7.join)((0, import_node_os6.homedir)(), ".apkpure");
-var REPORT_PATH = (0, import_node_path7.join)(REPORT_DIR, "contract-report.json");
+function stateDir() {
+  return process.env.APKPURE_STATE_DIR?.trim() || (0, import_node_path7.join)((0, import_node_os6.homedir)(), ".apkpure");
+}
+function reportPathInternal() {
+  return (0, import_node_path7.join)(stateDir(), "contract-report.json");
+}
+function driftLogPathInternal() {
+  return (0, import_node_path7.join)(stateDir(), "drift-events.jsonl");
+}
 function asRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value : null;
 }
@@ -49845,7 +49852,6 @@ function evaluateContract(input) {
   };
 }
 var pendingDrift = /* @__PURE__ */ new Map();
-var DRIFT_LOG_PATH = (0, import_node_path7.join)(REPORT_DIR, "drift-events.jsonl");
 var DRIFT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1e3;
 var RECUR_MULTIPLE = 3;
 function recordDrift(check, path, ...fields) {
@@ -49853,9 +49859,9 @@ function recordDrift(check, path, ...fields) {
   for (const field of fields) if (field) entry.fields.add(field);
   pendingDrift.set(check, entry);
   try {
-    (0, import_node_fs7.mkdirSync)(REPORT_DIR, { recursive: true });
+    (0, import_node_fs7.mkdirSync)(stateDir(), { recursive: true });
     const lines = fields.filter(Boolean).map((field) => JSON.stringify({ t: Date.now(), check, path, field }));
-    if (lines.length) (0, import_node_fs7.appendFileSync)(DRIFT_LOG_PATH, lines.join("\n") + "\n", "utf8");
+    if (lines.length) (0, import_node_fs7.appendFileSync)(driftLogPathInternal(), lines.join("\n") + "\n", "utf8");
   } catch {
   }
 }
@@ -49863,8 +49869,9 @@ function readRecurringDrift(now = Date.now()) {
   const counts = /* @__PURE__ */ new Map();
   let fresh = false;
   try {
-    if (!(0, import_node_fs7.existsSync)(DRIFT_LOG_PATH)) return [];
-    const text3 = (0, import_node_fs7.readFileSync)(DRIFT_LOG_PATH, "utf8");
+    const logPath = driftLogPathInternal();
+    if (!(0, import_node_fs7.existsSync)(logPath)) return [];
+    const text3 = (0, import_node_fs7.readFileSync)(logPath, "utf8");
     for (const line of text3.split("\n")) {
       if (!line.trim()) continue;
       let rec;
@@ -49885,7 +49892,7 @@ function readRecurringDrift(now = Date.now()) {
       const kept = [...counts.values()];
       if (kept.length) {
         (0, import_node_fs7.writeFileSync)(
-          DRIFT_LOG_PATH,
+          logPath,
           kept.flatMap((e) => Array.from(
             { length: e.count },
             () => JSON.stringify({ t: now, check: e.check, path: e.path, field: e.field })
@@ -49893,7 +49900,7 @@ function readRecurringDrift(now = Date.now()) {
           "utf8"
         );
       } else {
-        (0, import_node_fs7.writeFileSync)(DRIFT_LOG_PATH, "", "utf8");
+        (0, import_node_fs7.writeFileSync)(logPath, "", "utf8");
       }
     }
   } catch {
@@ -49901,7 +49908,7 @@ function readRecurringDrift(now = Date.now()) {
   return [...counts.values()].filter((e) => e.count >= RECUR_MULTIPLE).sort((a, b) => b.count - a.count);
 }
 function driftLogPath() {
-  return DRIFT_LOG_PATH;
+  return driftLogPathInternal();
 }
 function peekPendingDrift() {
   const out = [];
@@ -49911,20 +49918,22 @@ function peekPendingDrift() {
   return out;
 }
 function writeLastReport(report) {
-  (0, import_node_fs7.mkdirSync)(REPORT_DIR, { recursive: true });
-  (0, import_node_fs7.writeFileSync)(REPORT_PATH, JSON.stringify(report, null, 2), "utf8");
-  return REPORT_PATH;
+  const path = reportPathInternal();
+  (0, import_node_fs7.mkdirSync)(stateDir(), { recursive: true });
+  (0, import_node_fs7.writeFileSync)(path, JSON.stringify(report, null, 2), "utf8");
+  return path;
 }
 function readLastReport() {
   try {
-    if (!(0, import_node_fs7.existsSync)(REPORT_PATH)) return null;
-    return JSON.parse((0, import_node_fs7.readFileSync)(REPORT_PATH, "utf8"));
+    const path = reportPathInternal();
+    if (!(0, import_node_fs7.existsSync)(path)) return null;
+    return JSON.parse((0, import_node_fs7.readFileSync)(path, "utf8"));
   } catch {
     return null;
   }
 }
 function reportPath() {
-  return REPORT_PATH;
+  return reportPathInternal();
 }
 function diffReports(previous, current, requiredByCheck) {
   if (!previous) return [];
@@ -52435,6 +52444,7 @@ program2.command("contracts").description("Probe the mobile API response contrac
     const previous = readLastReport();
     regressions = diffReports(previous, report, /* @__PURE__ */ new Map());
     report.regressions = regressions;
+    report.ok = report.checks.every((c) => c.status === "ok");
     if (opts.record) writeLastReport(report);
     if (opts.json) {
       console.log(JSON.stringify(report, null, 2));
