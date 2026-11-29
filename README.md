@@ -292,7 +292,7 @@ apkpure workflow download-by-name --query "Telegram"
 | `app-report` | `-p <package>` | Full info + all available versions |
 | `download-latest` | `-p <package>` | Download latest with app metadata in result |
 | `download-version` | `-p <pkg> -v <ver>` | Download a specific version |
-| `download-oldest` | `-p <package>` | Download oldest version for vuln research |
+| `download-oldest` | `-p <package>` | Download oldest *listed* version for vuln research |
 | `verify-and-download` | `-p <package>` | Verify app exists before downloading |
 | `download-and-verify` | `-p <package>` | Download + return SHA256 for integrity check |
 | `info-and-versions` | `-p <package>` | Get info + all versions |

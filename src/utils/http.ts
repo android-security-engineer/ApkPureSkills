@@ -130,6 +130,18 @@ export async function downloadFile(
       stream.end();
     });
 
+    // A CDN that answers an expired/unknown token with an empty 200 (or a
+    // short body) must not be reported as a good download. Without this, a
+    // 0-byte `.xapk` lands on disk and "verification" happily hashes nothing.
+    if (total > 0 && downloaded !== total) {
+      throw new Error(
+        `Download truncated: got ${downloaded} of ${total} bytes from ${url}`
+      );
+    }
+    if (downloaded === 0) {
+      throw new Error(`Download returned 0 bytes from ${url}`);
+    }
+
     return downloaded;
   } finally {
     clearTimeout(timeout);

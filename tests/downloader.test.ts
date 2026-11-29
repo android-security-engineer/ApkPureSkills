@@ -65,11 +65,13 @@ describe("downloadApk", () => {
       any,
     ];
     expect(url).toBe("https://download.example.com/app.apk");
-    expect(tmpPath).toBe("/tmp/apks/com.test.app-1.0.0.apk.part");
+    // Temp name is unique per process to avoid two concurrent downloads (two
+    // agent sessions, same package, same dir) clobbering each other's .part.
+    expect(tmpPath).toMatch(/^\/tmp\/apks\/com.test.app-1.0.0.apk.\d+-[0-9a-f]+.part$/);
     expect(options.headers["User-Agent"]).toContain("Dalvik");
 
     expect(mockedRenameSync).toHaveBeenCalledWith(
-      "/tmp/apks/com.test.app-1.0.0.apk.part",
+      tmpPath,
       "/tmp/apks/com.test.app-1.0.0.apk"
     );
 
@@ -102,10 +104,10 @@ describe("downloadApk", () => {
     );
 
     const [_, tmpPath] = mockedDownloadFile.mock.calls[0] as [string, string, any];
-    expect(tmpPath).toBe("/tmp/apks/custom-file.apk.part");
+    expect(tmpPath).toMatch(/^\/tmp\/apks\/custom-file.apk.\d+-[0-9a-f]+.part$/);
 
     expect(mockedRenameSync).toHaveBeenCalledWith(
-      "/tmp/apks/custom-file.apk.part",
+      tmpPath,
       "/tmp/apks/custom-file.apk"
     );
 
@@ -122,7 +124,7 @@ describe("downloadApk", () => {
     );
 
     const [_, tmpPath] = mockedDownloadFile.mock.calls[0] as [string, string, any];
-    expect(tmpPath).toBe("/tmp/apks/com.test.app-2.0.0.xapk.part");
+    expect(tmpPath).toMatch(/^\/tmp\/apks\/com.test.app-2.0.0.xapk.\d+-[0-9a-f]+.part$/);
     expect(result.fileType).toBe("xapk");
   });
 
@@ -284,6 +286,30 @@ describe("downloadApk", () => {
     expect(opts.headers["User-Agent"]).toContain("Dalvik/2.1.0");
   });
 
+  test("uses a unique temp path per download to survive concurrent runs", async () => {
+    // Two sessions downloading the same package into the same directory must
+    // not share a `.part` file (they would delete/rename each other's).
+    await downloadApk(
+      "https://d.apkpure.com/b/APK/com.test.app?versionCode=100",
+      "com.test.app",
+      "1.0.0",
+      "apk",
+      defaultOptions
+    );
+    const tmp1 = mockedDownloadFile.mock.calls[0][1] as string;
+    mockedDownloadFile.mockClear();
+    await downloadApk(
+      "https://d.apkpure.com/b/APK/com.test.app?versionCode=100",
+      "com.test.app",
+      "1.0.0",
+      "apk",
+      defaultOptions
+    );
+    const tmp2 = mockedDownloadFile.mock.calls[0][1] as string;
+    expect(tmp1).not.toBe(tmp2);
+    expect(tmp1).not.toBe("/tmp/apks/com.test.app-1.0.0.apk.part");
+  });
+
   test("cleans up partial file before every retry and fallback", async () => {
     mockedDownloadFile.mockRejectedValueOnce(new Error("network error"));
     mockedDownloadFile.mockRejectedValueOnce(new Error("network error"));
@@ -298,10 +324,10 @@ describe("downloadApk", () => {
     );
 
     // Cleaned after each failed direct attempt so a resumed .part can't mix
-    // bytes from two attempts.
-    expect(vi.mocked(unlinkSync)).toHaveBeenCalledWith(
-      "/tmp/apks/com.test.app-1.0.0.apk.part"
-    );
+    // bytes from two attempts. The temp name is unique, so assert the argument
+    // is one of those temp paths rather than an exact string.
+    const unlinked = vi.mocked(unlinkSync).mock.calls.map((c) => String(c[0]));
+    expect(unlinked.some((f) => /com.test.app-1.0.0.apk.\d+-[0-9a-f]+.part/.test(f))).toBe(true);
     expect(mockedWebDownload).toHaveBeenCalledTimes(1);
   });
 });

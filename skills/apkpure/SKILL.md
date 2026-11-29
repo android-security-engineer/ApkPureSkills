@@ -184,7 +184,7 @@ apkpure workflow <name> [options]
 |----------|---------|-------------|
 | `download-latest` | `-p org.telegram.messenger` | Download latest with metadata |
 | `download-version` | `-p <pkg> -v 10.5.1` | Download a specific version |
-| `download-oldest` | `-p com.whatsapp` | Download oldest version (vuln research) |
+| `download-oldest` | `-p com.whatsapp` | Download oldest *listed* version (see note below) |
 | `verify-and-download` | `-p com.whatsapp` | Verify exists → download |
 | `download-and-verify` | `-p com.whatsapp` | Download → return SHA256 for verification |
 | `app-report` | `-p org.telegram.messenger` | Full info + all versions |
@@ -222,7 +222,8 @@ apkpure workflow app-intelligence -p org.telegram.messenger
 # Security scan: download + analyze versions
 apkpure workflow security-scan -p com.whatsapp
 
-# Download oldest version for vulnerability research
+# Download oldest LISTED version (version history returns only ~20 recent releases,
+# so this is the oldest available in the window, not the app's first release)
 apkpure workflow download-oldest -p com.whatsapp
 
 # Check if an update is available

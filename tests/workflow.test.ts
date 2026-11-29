@@ -42,7 +42,7 @@ vi.mock("../src/core/apkpure.js", () => ({
   })),
 }));
 
-import { runWorkflow, listWorkflows } from "../src/workflows.js";
+import { runWorkflow, listWorkflows, pickBestMatch } from "../src/workflows.js";
 
 describe("workflows", () => {
   beforeEach(() => {
@@ -280,7 +280,8 @@ describe("workflows", () => {
       const result = await runWorkflow("download-oldest", { package: "com.test" });
       expect(result.success).toBe(true);
       const output = result.output as any;
-      expect(output.note).toBe("Oldest available version downloaded");
+      expect(output.note).toContain("available window");
+      expect(output.version).toBe("1.0");
     });
 
     // ---- Quick lookup workflows ----
@@ -405,5 +406,37 @@ describe("workflows", () => {
       expect(result.success).toBe(false);
       expect(result.error).toContain("Network error");
     });
+  });
+});
+
+describe("pickBestMatch", () => {
+  const app = (name: string, packageName: string) => ({ name, packageName, version: "" });
+
+  test("skips the promoted first slot", () => {
+    const apps = [app("JustPlay: Earn Money", "com.justplay.app"), app("WhatsApp", "com.whatsapp")];
+    expect(pickBestMatch(apps, "WhatsApp")?.packageName).toBe("com.whatsapp");
+  });
+
+  test("prefers the official package over a cloned name", () => {
+    const apps = [
+      app("JustPlay", "com.justplay.app"),
+      app("VLC Media Player", "org.videolan.vlc"),
+      app("VLC", "com.roarapp.villagelutheranchurch"),
+    ];
+    expect(pickBestMatch(apps, "VLC")?.packageName).toBe("org.videolan.vlc");
+  });
+
+  test("matches multi-word queries", () => {
+    const apps = [app("Chrome Beta", "com.chrome.beta"), app("Google Chrome", "com.android.chrome")];
+    expect(pickBestMatch(apps, "Google Chrome")?.name).toBe("Google Chrome");
+  });
+
+  test("falls back to the first result when nothing matches", () => {
+    const apps = [app("A", "com.a"), app("B", "com.b")];
+    expect(pickBestMatch(apps, "zzzz")?.packageName).toBe("com.a");
+  });
+
+  test("returns undefined for an empty list", () => {
+    expect(pickBestMatch([], "x")).toBeUndefined();
   });
 });

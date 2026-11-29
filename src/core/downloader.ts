@@ -1,5 +1,6 @@
 import { mkdirSync, renameSync, statSync, unlinkSync, existsSync } from "node:fs";
 import { join } from "node:path";
+import { randomBytes } from "node:crypto";
 import { downloadFile } from "../utils/http.js";
 import { webDownload } from "../utils/web.js";
 import { sha256File } from "../utils/crypto.js";
@@ -66,21 +67,47 @@ export async function downloadApk(
   const fileName =
     options.fileName ?? `${packageName}-${version}.${fileType}`;
   const filePath = join(options.outputDir, fileName);
-  const tmpPath = filePath + ".part";
+  // A per-process temp name. Several agent sessions routinely download the same
+  // package into the same directory at once; a shared `<file>.part` made them
+  // delete and rename each other's temp files (rename ENOENT / corrupt bytes).
+  const tmpPath = `${filePath}.${process.pid}-${randomBytes(4).toString("hex")}.part`;
 
-  await fetchApkFile(url, tmpPath, proxy, options.onProgress);
+  try {
+    await fetchApkFile(url, tmpPath, proxy, options.onProgress);
 
-  renameSync(tmpPath, filePath);
+    // Publishing the finished file is a last-writer-wins rename, which is
+    // atomic: concurrent downloads produce independent temps and one wins the
+    // final name, never a half-written file. On Windows rename-over-existing
+    // throws, so unlink first there.
+    publish(tmpPath, filePath);
 
-  const sha256 = await sha256File(filePath);
-  const stat = statSync(filePath);
+    const sha256 = await sha256File(filePath);
+    const stat = statSync(filePath);
 
-  return {
-    filePath,
-    packageName,
-    version,
-    fileType,
-    fileSize: stat.size,
-    sha256,
-  };
+    return {
+      filePath,
+      packageName,
+      version,
+      fileType,
+      fileSize: stat.size,
+      sha256,
+    };
+  } finally {
+    if (existsSync(tmpPath)) {
+      try { unlinkSync(tmpPath); } catch { /* ignore */ }
+    }
+  }
+}
+
+/** Move a completed temp file to its final name, tolerating existing targets. */
+function publish(tmpPath: string, filePath: string): void {
+  try {
+    renameSync(tmpPath, filePath);
+    return;
+  } catch (err) {
+    if (process.platform !== "win32") throw err;
+    // Windows refuses to rename over an existing file.
+    try { unlinkSync(filePath); } catch { /* ignore */ }
+    renameSync(tmpPath, filePath);
+  }
 }

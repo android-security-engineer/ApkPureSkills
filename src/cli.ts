@@ -16,6 +16,8 @@ import {
   writeLastReport,
   reportPath,
   peekPendingDrift,
+  readRecurringDrift,
+  driftLogPath,
   type ContractReport,
   type ContractCheck,
 } from "./core/contracts.js";
@@ -59,7 +61,7 @@ const program = new Command();
 program
   .name("apkpure")
   .description("APKPure CLI — search, get info, and download Android APKs")
-  .version("1.0.2");
+  .version("1.0.3");
 
 program
   .command("search")
@@ -622,7 +624,13 @@ program
     try {
       const mobile = new MobileClient({ mode: "android", proxy });
       const report = await probeContracts(mobile, PKG_VERSION);
-      const observed = peekPendingDrift();
+      // Include drift recorded by other invocations (search/download ran in
+      // separate processes), so a canary catches silent degradation from real
+      // traffic too, not just from this probe.
+      const observed = [
+        ...peekPendingDrift(),
+        ...readRecurringDrift().map((d) => ({ check: d.check, path: d.path, field: d.field })),
+      ];
       if (observed.length) {
         // Fold in drift the normal commands hit during this session (e.g. a
         // version list that parsed to zero rows) so `contracts` reflects both
@@ -647,9 +655,18 @@ program
       }
       printContractReport(report, regressions);
       console.log();
+      const runtimeDrift = report.checks.some((c) => c.name === "runtime");
       if (!report.ok) {
         console.log("Contract drift detected — a parser likely needs updating.\n" +
           "See src/core/apkpure.ts field mapping and src/core/contracts.ts required paths.");
+        process.exitCode = 1;
+      } else if (runtimeDrift) {
+        console.log(
+          "Core routes match the probe contract, but real commands are hitting\n" +
+            "fields that no longer appear (runtime drift) — inspect the parser paths\n" +
+            "listed above. After fixing, clear it with:\n" +
+            `  rm -f ${driftLogPath()}`
+        );
         process.exitCode = 1;
       } else {
         console.log("All core routes match the expected contract.");

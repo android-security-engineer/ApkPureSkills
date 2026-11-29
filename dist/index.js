@@ -1985,6 +1985,14 @@ async function downloadFile(url, destPath, options) {
       stream.once("error", reject);
       stream.end();
     });
+    if (total > 0 && downloaded !== total) {
+      throw new Error(
+        `Download truncated: got ${downloaded} of ${total} bytes from ${url}`
+      );
+    }
+    if (downloaded === 0) {
+      throw new Error(`Download returned 0 bytes from ${url}`);
+    }
     return downloaded;
   } finally {
     clearTimeout(timeout);
@@ -2218,12 +2226,28 @@ async function impersonateDownload(url, destPath, opts = {}) {
   mkdirSync2(dirname2(destPath), { recursive: true });
   const timeout = opts.timeout ?? 3e5;
   if (backend.kind === "curl_cffi") {
-    await requestViaCurlCffi(backend.cmd, url, destPath, {
+    const res = await requestViaCurlCffi(backend.cmd, url, destPath, {
       method: "GET",
       headers: opts.headers,
       proxy: opts.proxy,
       timeout
     });
+    if (res.status < 200 || res.status >= 300) {
+      try {
+        rmSync2(destPath, { force: true });
+      } catch {
+      }
+      throw new Error(`Download failed: HTTP ${res.status} for ${url}`);
+    }
+    const size = statSync(destPath).size;
+    if (size === 0) {
+      try {
+        rmSync2(destPath, { force: true });
+      } catch {
+      }
+      throw new Error(`Download returned 0 bytes (HTTP ${res.status}) for ${url}`);
+    }
+    return size;
   } else {
     const headerDump = destPath + ".hdr";
     const args = [
@@ -2540,6 +2564,7 @@ var ScrapingClient = class {
 // src/core/downloader.ts
 import { mkdirSync as mkdirSync3, renameSync, statSync as statSync2, unlinkSync, existsSync } from "fs";
 import { join as join5 } from "path";
+import { randomBytes } from "crypto";
 var ANDROID_UA = "Dalvik/2.1.0 (Linux; U; Android 14; SM-G955F Build/AP2A.240805.005)";
 async function fetchApkFile(url, tmpPath, proxy, onProgress) {
   const clean = () => {
@@ -2585,19 +2610,41 @@ async function downloadApk(url, packageName, version, fileType, options, proxy =
   mkdirSync3(options.outputDir, { recursive: true });
   const fileName = options.fileName ?? `${packageName}-${version}.${fileType}`;
   const filePath = join5(options.outputDir, fileName);
-  const tmpPath = filePath + ".part";
-  await fetchApkFile(url, tmpPath, proxy, options.onProgress);
-  renameSync(tmpPath, filePath);
-  const sha256 = await sha256File(filePath);
-  const stat = statSync2(filePath);
-  return {
-    filePath,
-    packageName,
-    version,
-    fileType,
-    fileSize: stat.size,
-    sha256
-  };
+  const tmpPath = `${filePath}.${process.pid}-${randomBytes(4).toString("hex")}.part`;
+  try {
+    await fetchApkFile(url, tmpPath, proxy, options.onProgress);
+    publish(tmpPath, filePath);
+    const sha256 = await sha256File(filePath);
+    const stat = statSync2(filePath);
+    return {
+      filePath,
+      packageName,
+      version,
+      fileType,
+      fileSize: stat.size,
+      sha256
+    };
+  } finally {
+    if (existsSync(tmpPath)) {
+      try {
+        unlinkSync(tmpPath);
+      } catch {
+      }
+    }
+  }
+}
+function publish(tmpPath, filePath) {
+  try {
+    renameSync(tmpPath, filePath);
+    return;
+  } catch (err) {
+    if (process.platform !== "win32") throw err;
+    try {
+      unlinkSync(filePath);
+    } catch {
+    }
+    renameSync(tmpPath, filePath);
+  }
 }
 
 // src/utils/proxy.ts
@@ -2753,7 +2800,7 @@ async function detectProxy() {
 }
 
 // src/core/contracts.ts
-import { existsSync as existsSync3, mkdirSync as mkdirSync4, readFileSync as readFileSync4, writeFileSync } from "fs";
+import { appendFileSync, existsSync as existsSync3, mkdirSync as mkdirSync4, readFileSync as readFileSync4, writeFileSync } from "fs";
 import { homedir as homedir3 } from "os";
 import { join as join7 } from "path";
 var REPORT_DIR = join7(homedir3(), ".apkpure");
@@ -2838,10 +2885,63 @@ function evaluateContract(input) {
   };
 }
 var pendingDrift = /* @__PURE__ */ new Map();
+var DRIFT_LOG_PATH = join7(REPORT_DIR, "drift-events.jsonl");
+var DRIFT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1e3;
+var RECUR_MULTIPLE = 3;
 function recordDrift(check, path, ...fields) {
   const entry = pendingDrift.get(check) ?? { path, fields: /* @__PURE__ */ new Set() };
   for (const field of fields) if (field) entry.fields.add(field);
   pendingDrift.set(check, entry);
+  try {
+    mkdirSync4(REPORT_DIR, { recursive: true });
+    const lines = fields.filter(Boolean).map((field) => JSON.stringify({ t: Date.now(), check, path, field }));
+    if (lines.length) appendFileSync(DRIFT_LOG_PATH, lines.join("\n") + "\n", "utf8");
+  } catch {
+  }
+}
+function readRecurringDrift(now = Date.now()) {
+  const counts = /* @__PURE__ */ new Map();
+  let fresh = false;
+  try {
+    if (!existsSync3(DRIFT_LOG_PATH)) return [];
+    const text = readFileSync4(DRIFT_LOG_PATH, "utf8");
+    for (const line of text.split("\n")) {
+      if (!line.trim()) continue;
+      let rec;
+      try {
+        rec = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (!rec.t || !rec.check || !rec.field) continue;
+      if (now - rec.t > DRIFT_MAX_AGE_MS) continue;
+      fresh = true;
+      const key = `${rec.check}|${rec.field}`;
+      const entry = counts.get(key);
+      if (entry) entry.count++;
+      else counts.set(key, { check: rec.check, path: rec.path ?? "", field: rec.field, count: 1 });
+    }
+    if (fresh) {
+      const kept = [...counts.values()];
+      if (kept.length) {
+        writeFileSync(
+          DRIFT_LOG_PATH,
+          kept.flatMap((e) => Array.from(
+            { length: e.count },
+            () => JSON.stringify({ t: now, check: e.check, path: e.path, field: e.field })
+          )).join("\n") + "\n",
+          "utf8"
+        );
+      } else {
+        writeFileSync(DRIFT_LOG_PATH, "", "utf8");
+      }
+    }
+  } catch {
+  }
+  return [...counts.values()].filter((e) => e.count >= RECUR_MULTIPLE).sort((a, b) => b.count - a.count);
+}
+function driftLogPath() {
+  return DRIFT_LOG_PATH;
 }
 function takePendingDrift() {
   const out = [];
@@ -3529,6 +3629,35 @@ var BUILT_IN_WORKFLOWS = {
     ]
   }
 };
+function pickBestMatch(apps, query) {
+  if (!apps.length) return void 0;
+  const q = (query ?? "").trim().toLowerCase();
+  if (!q) return apps[0];
+  const tokens = q.split(/[\s:]+/).filter((t) => t.length > 1);
+  const score = (a) => {
+    const name = a.name.trim().toLowerCase();
+    const pkg = a.packageName.toLowerCase();
+    let s = 0;
+    if (name === q) s += 40;
+    else if (name.startsWith(q)) s += 25;
+    else if (name.includes(q)) s += 10;
+    for (const t of tokens) {
+      if (pkg.includes(t)) s += 20;
+      else if (name.includes(t)) s += 5;
+    }
+    return s;
+  };
+  let best = apps[0];
+  let bestScore = -1;
+  for (const app of apps) {
+    const cur = score(app);
+    if (cur > bestScore) {
+      best = app;
+      bestScore = cur;
+    }
+  }
+  return best;
+}
 function resolveTemplate(template, ctx) {
   if (typeof template === "string") {
     const match = template.match(/^\{\{(\w+(?:\.\w+)*)\}\}$/);
@@ -3686,15 +3815,15 @@ async function runWorkflow(workflowName, params, options) {
       ctx[step.outputKey] = result.data;
       if (step.action === "search" && step.outputKey === "searchResult") {
         const searchResult = result.data;
-        if (searchResult.apps.length > 0) {
-          ctx.searchResult = searchResult.apps[0];
-        }
+        const chosen = pickBestMatch(searchResult.apps, params.query);
+        if (chosen) ctx.searchResult = chosen;
       }
       if (step.action === "versions" && Array.isArray(result.data) && result.data.length > 0) {
         const versions = result.data;
         ctx.oldestVersion = versions[versions.length - 1].version;
         ctx.latestVersion = versions[0].version;
         ctx.versionCount = versions.length;
+        ctx.versionsAvailable = versions.length;
       }
     }
   }
@@ -3838,6 +3967,7 @@ async function runWorkflow(workflowName, params, options) {
     case "download-oldest": {
       const info = ctx.appInfo;
       const dl = ctx.downloadResult;
+      const versionsAvailable = ctx.versionsAvailable ?? 0;
       if (info && dl) {
         output = {
           app: info.name,
@@ -3847,7 +3977,11 @@ async function runWorkflow(workflowName, params, options) {
           filePath: dl.filePath,
           fileSize: dl.fileSize,
           sha256: dl.sha256,
-          note: "Oldest available version downloaded"
+          // The version-history endpoint returns only a recent window (often ~20
+          // releases), so "oldest" means the oldest *listed*, not the app's
+          // first-ever release. Say so, or a vuln-research caller will assume
+          // it has the earliest build.
+          note: `Oldest version in the available window (${versionsAvailable} releases listed, not the app's first release); older builds are not served by this endpoint.`
         };
       }
       break;
@@ -4229,7 +4363,14 @@ var ApkPureServer = class {
     } else {
       this.patchState({ error: result.error ?? "unknown error", downloadProgress: null, activeAction: "" });
     }
-    this.broadcast({ type: "action:complete", payload: { action: skillReq.action, result } });
+    if (result.success) {
+      this.broadcast({ type: "action:complete", payload: { action: skillReq.action, result } });
+    } else {
+      this.broadcast({
+        type: "action:error",
+        payload: { action: skillReq.action, error: result.error ?? "unknown error" }
+      });
+    }
     this.json(res, result.success ? 200 : 422, result);
   }
   // ── SSE endpoint ───────────────────────────────────────────────────────────
@@ -4244,9 +4385,13 @@ var ApkPureServer = class {
 
 `);
     this.sseClients.push(res);
-    res.on("close", () => {
+    const cleanup = () => {
       this.sseClients = this.sseClients.filter((c) => c !== res);
-    });
+    };
+    res.on("close", cleanup);
+    res.on("error", cleanup);
+    res.req?.on?.("aborted", cleanup);
+    res.req?.on?.("close", cleanup);
   }
   // ── Static GUI ─────────────────────────────────────────────────────────────
   serveGui(res) {
@@ -4842,6 +4987,7 @@ export {
   MOBILE_UPDATE_CONFIG_URL,
   MobileClient,
   diffReports,
+  driftLogPath,
   encodeMultipart,
   evaluateContract,
   handleSkillRequest,
@@ -4849,6 +4995,7 @@ export {
   peekPendingDrift,
   probeContracts,
   readLastReport,
+  readRecurringDrift,
   recordDrift,
   runWorkflow,
   startServer,

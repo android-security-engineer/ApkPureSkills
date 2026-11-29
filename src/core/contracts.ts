@@ -18,7 +18,7 @@
  * The checks are pure functions over response JSON so they can be unit-tested
  * without network access; the live probe is a thin wrapper around them.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { MobileClient } from "../client/mobile-client.js";
@@ -184,10 +184,86 @@ export function evaluateContract(
  */
 const pendingDrift: Map<string, { path: string; fields: Set<string> }> = new Map();
 
+/**
+ * Drift buffer persistence. The buffer is in-process, but agent sessions run
+ * `search`/`info`/`download` in one CLI invocation and `contracts` in another,
+ * so it is also appended to a small JSONL file on every record. `contracts`
+ * reads it, ages it per check (recurring misses = real drift, one-off = a
+ * transient), and reaps entries with a heartbeat.
+ */
+const DRIFT_LOG_PATH = join(REPORT_DIR, "drift-events.jsonl");
+const DRIFT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const RECUR_MULTIPLE = 3;
+
 export function recordDrift(check: string, path: string, ...fields: string[]): void {
   const entry = pendingDrift.get(check) ?? { path, fields: new Set<string>() };
   for (const field of fields) if (field) entry.fields.add(field);
   pendingDrift.set(check, entry);
+  try {
+    mkdirSync(REPORT_DIR, { recursive: true });
+    const lines = fields
+      .filter(Boolean)
+      .map((field) => JSON.stringify({ t: Date.now(), check, path, field }));
+    if (lines.length) appendFileSync(DRIFT_LOG_PATH, lines.join("\n") + "\n", "utf8");
+  } catch {
+    // Telemetry must never break a real command.
+  }
+}
+
+export interface RecurringDrift {
+  check: string;
+  path: string;
+  field: string;
+  count: number;
+}
+
+/**
+ * Fields that recur in the persisted drift log within the age window enough to
+ * be real protocol drift. A single miss (one weird response) is transient; N
+ * misses across sessions means the parser's assumption is wrong.
+ */
+export function readRecurringDrift(now = Date.now()): RecurringDrift[] {
+  const counts = new Map<string, RecurringDrift>();
+  let fresh = false;
+  try {
+    if (!existsSync(DRIFT_LOG_PATH)) return [];
+    const text = readFileSync(DRIFT_LOG_PATH, "utf8");
+    for (const line of text.split("\n")) {
+      if (!line.trim()) continue;
+      let rec: { t?: number; check?: string; path?: string; field?: string };
+      try { rec = JSON.parse(line); } catch { continue; }
+      if (!rec.t || !rec.check || !rec.field) continue;
+      if (now - rec.t > DRIFT_MAX_AGE_MS) continue;
+      fresh = true;
+      const key = `${rec.check}|${rec.field}`;
+      const entry = counts.get(key);
+      if (entry) entry.count++;
+      else counts.set(key, { check: rec.check, path: rec.path ?? "", field: rec.field, count: 1 });
+    }
+    if (fresh) {
+      const kept = [...counts.values()];
+      if (kept.length) {
+        writeFileSync(
+          DRIFT_LOG_PATH,
+          kept.flatMap((e) => Array.from({ length: e.count }, () =>
+            JSON.stringify({ t: now, check: e.check, path: e.path, field: e.field }),
+          )).join("\n") + "\n",
+          "utf8",
+        );
+      } else {
+        writeFileSync(DRIFT_LOG_PATH, "", "utf8");
+      }
+    }
+  } catch {
+    // Best effort; monitoring must not throw.
+  }
+  return [...counts.values()]
+    .filter((e) => e.count >= RECUR_MULTIPLE)
+    .sort((a, b) => b.count - a.count);
+}
+
+export function driftLogPath(): string {
+  return DRIFT_LOG_PATH;
 }
 
 export function takePendingDrift(): Array<{ check: string; path: string; field: string }> {

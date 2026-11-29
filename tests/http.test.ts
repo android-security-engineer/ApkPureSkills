@@ -26,6 +26,13 @@ import { createWriteStream, mkdirSync } from "node:fs";
  * `once("finish")`/`once("error")` after end(), and `write()` returning false
  * to exercise backpressure. finish fires synchronously on end().
  */
+/** Minimal non-empty async-iterable body so a download is not flagged as 0 bytes. */
+function bodyOf(...parts: string[]) {
+  return (async function* () {
+    for (const part of parts) yield Buffer.from(part);
+  })();
+}
+
 function makeMockStream(writeReturns = true) {
   const listeners: Record<string, Array<(...a: unknown[]) => void>> = {};
   const stream = {
@@ -241,13 +248,41 @@ describe("http utils", () => {
       expect(stream.end).toHaveBeenCalled();
     });
 
+    test("rejects a zero-byte body instead of reporting success", async () => {
+      const stream = makeMockStream();
+      (createWriteStream as ReturnType<typeof vi.fn>).mockReturnValue(stream);
+      (mockFetch as ReturnType<typeof vi.fn>).mockResolvedValue({
+        ok: true,
+        headers: new Map([["content-length", "0"]]),
+        body: null,
+      });
+      await expect(
+        downloadFile("https://cdn.example.com/nope", "/tmp/nope.bin"),
+      ).rejects.toThrow(/0 bytes/);
+    });
+
+    test("rejects a truncated body when content-length is known", async () => {
+      const stream = makeMockStream();
+      (createWriteStream as ReturnType<typeof vi.fn>).mockReturnValue(stream);
+      (mockFetch as ReturnType<typeof vi.fn>).mockResolvedValue({
+        ok: true,
+        headers: new Map([["content-length", "100"]]),
+        body: (async function* () {
+          yield Buffer.from("only-a-few");
+        })(),
+      });
+      await expect(
+        downloadFile("https://cdn.example.com/short", "/tmp/short.bin"),
+      ).rejects.toThrow(/truncated/);
+    });
+
     test("creates parent directories", async () => {
       const mockStream = makeMockStream();
       (createWriteStream as ReturnType<typeof vi.fn>).mockReturnValue(mockStream);
       (mockFetch as ReturnType<typeof vi.fn>).mockResolvedValue({
         ok: true,
-        headers: new Map([["content-length", "0"]]),
-        body: null,
+        headers: new Map([["content-length", "2"]]),
+        body: bodyOf("ok"),
       });
 
       await downloadFile("https://example.com/file.apk", "/tmp/deep/nested/file.apk");
@@ -295,7 +330,7 @@ describe("http utils", () => {
       ).rejects.toThrow("Download failed: HTTP 404");
     });
 
-    test("returns 0 downloaded when body is null", async () => {
+    test("a null body is treated as an empty/failed download", async () => {
       const mockStream = makeMockStream();
       (createWriteStream as ReturnType<typeof vi.fn>).mockReturnValue(mockStream);
       (mockFetch as ReturnType<typeof vi.fn>).mockResolvedValue({
@@ -304,11 +339,9 @@ describe("http utils", () => {
         body: null,
       });
 
-      const downloaded = await downloadFile(
-        "https://example.com/empty.apk",
-        "/tmp/empty.apk"
-      );
-      expect(downloaded).toBe(0);
+      await expect(
+        downloadFile("https://example.com/empty.apk", "/tmp/empty.apk")
+      ).rejects.toThrow(/0 bytes/);
       expect(mockStream.write).not.toHaveBeenCalled();
       expect(mockStream.end).toHaveBeenCalled();
     });
@@ -318,8 +351,8 @@ describe("http utils", () => {
       (createWriteStream as ReturnType<typeof vi.fn>).mockReturnValue(mockStream);
       (mockFetch as ReturnType<typeof vi.fn>).mockResolvedValue({
         ok: true,
-        headers: new Map([["content-length", "0"]]),
-        body: null,
+        headers: new Map([["content-length", "2"]]),
+        body: bodyOf("ok"),
       });
       (MockProxyAgent as ReturnType<typeof vi.fn>).mockReturnValue({ type: "proxy" });
 
@@ -335,8 +368,8 @@ describe("http utils", () => {
       (createWriteStream as ReturnType<typeof vi.fn>).mockReturnValue(mockStream);
       (mockFetch as ReturnType<typeof vi.fn>).mockResolvedValue({
         ok: true,
-        headers: new Map([["content-length", "0"]]),
-        body: null,
+        headers: new Map([["content-length", "2"]]),
+        body: bodyOf("ok"),
       });
 
       await downloadFile("https://example.com/file.apk", "/tmp/test.apk", {
@@ -352,8 +385,8 @@ describe("http utils", () => {
       (createWriteStream as ReturnType<typeof vi.fn>).mockReturnValue(mockStream);
       (mockFetch as ReturnType<typeof vi.fn>).mockResolvedValue({
         ok: true,
-        headers: new Map([["content-length", "0"]]),
-        body: null,
+        headers: new Map([["content-length", "2"]]),
+        body: bodyOf("ok"),
       });
 
       await downloadFile("https://example.com/file.apk", "/tmp/test.apk");

@@ -166,3 +166,28 @@ describe("runtime drift buffer", () => {
     expect(peekPendingDrift()).toHaveLength(0);
   });
 });
+
+describe("persisted drift log", () => {
+  test("one-off misses are transient, recurring ones surface", async () => {
+    const { readRecurringDrift, driftLogPath } = await import("../src/core/contracts.js");
+    const { unlinkSync, existsSync } = await import("node:fs");
+    const path = driftLogPath();
+    if (existsSync(path)) unlinkSync(path);
+
+    recordDrift("versions", "GET /v3/get_app_his_version", "version_list");
+    // Single observation (count 1) must not count as drift.
+    expect(readRecurringDrift()).toEqual([]);
+
+    recordDrift("versions", "GET /v3/get_app_his_version", "version_list");
+    recordDrift("versions", "GET /v3/get_app_his_version", "version_list");
+    const recurring = readRecurringDrift();
+    expect(recurring).toHaveLength(1);
+    expect(recurring[0]).toMatchObject({
+      check: "versions",
+      field: "version_list",
+      count: 3,
+    });
+
+    if (existsSync(path)) unlinkSync(path);
+  });
+});

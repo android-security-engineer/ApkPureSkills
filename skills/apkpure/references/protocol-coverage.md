@@ -89,9 +89,13 @@ layers, cheapest first:
 
 Runtime telemetry: the SDK's own parsers call `recordDrift()` whenever a
 required field is missing mid-command (an app with no version, a version list
-that parses to zero rows, an empty search for a non-empty query). The next
-`contracts` run folds those observations into a `runtime` check, so silent
-degradation from real traffic is visible without a dedicated probe.
+that parses to zero rows, an empty search for a non-empty query). Observations
+persist to `~/.apkpure/drift-events.jsonl`, so `contracts` invoked from a
+different process still sees degradation produced by real `search`/`download`
+traffic. A field must recur ≥ 3 times within 7 days to count as drift (one miss
+is treated as a transient), and it folds into a `runtime` check that also
+fails the exit code. After fixing a parser, clear the log:
+`rm -f ~/.apkpure/drift-events.jsonl`.
 
 When a report shows `drift`/`error`:
 

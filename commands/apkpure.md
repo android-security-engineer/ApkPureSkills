@@ -21,8 +21,12 @@ Use when no GUI is mentioned. Run CLI commands directly.
 
 Try in order:
 1. `apkpure <command>` — on PATH via the plugin's `bin/` directory (restart Claude Code after install to apply)
-2. If `apkpure` is not found, invoke the installed binary directly:
-   `bash "$(ls ~/.claude/plugins/cache/ApkPureSkills/apkpure/*/bin/apkpure 2>/dev/null | head -1)" <command>`
+2. If `apkpure` is not found, invoke the installed binary directly. The cache
+   path's marketplace segment depends on which marketplace you added it from,
+   so glob it rather than hard-coding a name:
+   `bash "$(ls -d ~/.claude/plugins/cache/*/apkpure/*/bin/apkpure 2>/dev/null | head -1)" <command>`
+3. If that also fails, run the repo build directly:
+   `node dist/cli.cjs <command>` (from a checkout; run `npm install && npm run build` first)
 
 Available commands:
 - `apkpure search <query>` — Search for apps

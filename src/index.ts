@@ -29,6 +29,8 @@ export {
   recordDrift,
   peekPendingDrift,
   takePendingDrift,
+  readRecurringDrift,
+  driftLogPath,
   diffReports,
   readLastReport,
   writeLastReport,
@@ -38,6 +40,7 @@ export type {
   ContractReport,
   ContractStatus,
   DriftEntry,
+  RecurringDrift,
 } from "./core/contracts.js";
 export { runWorkflow, listWorkflows } from "./workflows.js";
 export type {

@@ -213,7 +213,18 @@ export class ApkPureServer {
       this.patchState({ error: result.error ?? "unknown error", downloadProgress: null, activeAction: "" });
     }
 
-    this.broadcast({ type: "action:complete", payload: { action: skillReq.action, result } });
+    // A handler-reported failure (e.g. "App not found") is a failure for the
+    // GUI too: emit `action:error` as the schema promises, not `action:complete`
+    // carrying a success:false payload — clients key their error toast off the
+    // event type.
+    if (result.success) {
+      this.broadcast({ type: "action:complete", payload: { action: skillReq.action, result } });
+    } else {
+      this.broadcast({
+        type: "action:error",
+        payload: { action: skillReq.action, error: result.error ?? "unknown error" },
+      });
+    }
     this.json(res, result.success ? 200 : 422, result);
   }
 
@@ -229,7 +240,17 @@ export class ApkPureServer {
     // Send current state immediately so new GUIs sync without a second request.
     res.write(`data: ${JSON.stringify({ type: "connected", payload: this.state })}\n\n`);
     this.sseClients.push(res);
-    res.on("close", () => { this.sseClients = this.sseClients.filter((c) => c !== res); });
+    // Node fires "close" on a normal stream end but "aborted" when the client
+    // drops the TCP connection without a clean close (killed curl, sleeping
+    // laptop). Listening only for "close" leaks the response object — the
+    // /api/status client count never drops and writes to dead sockets pile up.
+    const cleanup = () => {
+      this.sseClients = this.sseClients.filter((c) => c !== res);
+    };
+    res.on("close", cleanup);
+    res.on("error", cleanup);
+    res.req?.on?.("aborted", cleanup);
+    res.req?.on?.("close", cleanup);
   }
 
   // ── Static GUI ─────────────────────────────────────────────────────────────

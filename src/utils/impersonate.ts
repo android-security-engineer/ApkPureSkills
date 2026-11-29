@@ -357,12 +357,25 @@ export async function impersonateDownload(
   const timeout = opts.timeout ?? 300000;
 
   if (backend.kind === "curl_cffi") {
-    await requestViaCurlCffi(backend.cmd!, url, destPath, {
+    const res = await requestViaCurlCffi(backend.cmd!, url, destPath, {
       method: "GET",
       headers: opts.headers,
       proxy: opts.proxy,
       timeout,
     });
+    // The curl_cffi path writes the body (which is empty for an error page) to
+    // destPath and used to ignore the status, so an expired CDN token — an
+    // empty 403 — was reported as a successful 0-byte download.
+    if (res.status < 200 || res.status >= 300) {
+      try { rmSync(destPath, { force: true }); } catch { /* ignore */ }
+      throw new Error(`Download failed: HTTP ${res.status} for ${url}`);
+    }
+    const size = statSync(destPath).size;
+    if (size === 0) {
+      try { rmSync(destPath, { force: true }); } catch { /* ignore */ }
+      throw new Error(`Download returned 0 bytes (HTTP ${res.status}) for ${url}`);
+    }
+    return size;
   } else {
     const headerDump = destPath + ".hdr";
     const args = [

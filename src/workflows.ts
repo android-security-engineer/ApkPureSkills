@@ -272,6 +272,55 @@ export const BUILT_IN_WORKFLOWS: Record<string, WorkflowDefinition> = {
   },
 };
 
+/**
+ * Pick the app a name-based workflow should act on.
+ *
+ * The search feed puts a promoted/recommendation card first (e.g. searching
+ * "WhatsApp" returns JustPlay at index 0 and WhatsApp at index 1). Taking
+ * `apps[0]` downloads the ad. Prefer an exact name match, then a package-name
+ * match, then the first app whose name starts with the query; only fall back to
+ * the first result when nothing matches at all.
+ */
+export function pickBestMatch(apps: AppInfo[], query: string | undefined): AppInfo | undefined {
+  if (!apps.length) return undefined;
+  const q = (query ?? "").trim().toLowerCase();
+  if (!q) return apps[0];
+
+  // A single exact-name hit is unambiguous only when nothing else looks like a
+  // real candidate; a cloned name (e.g. a fake "VLC" ranking above
+  // org.videolan.vlc) would otherwise win. Score instead of taking the first
+  // match, and lean on the package name — official packages embed the
+  // product's own identifier (org.videolan.vlc, com.facebook.katana), while
+  // clones rarely do.
+  const tokens = q.split(/[\s:]+/).filter((t) => t.length > 1);
+  const score = (a: AppInfo): number => {
+    const name = a.name.trim().toLowerCase();
+    const pkg = a.packageName.toLowerCase();
+    let s = 0;
+    if (name === q) s += 40;
+    else if (name.startsWith(q)) s += 25;
+    else if (name.includes(q)) s += 10;
+    for (const t of tokens) {
+      if (pkg.includes(t)) s += 20;
+      else if (name.includes(t)) s += 5;
+    }
+    // Search order is itself a weak signal (after the ad slot), so prefer
+    // earlier results when scores tie.
+    return s;
+  };
+
+  let best = apps[0];
+  let bestScore = -1;
+  for (const app of apps) {
+    const cur = score(app);
+    if (cur > bestScore) {
+      best = app;
+      bestScore = cur;
+    }
+  }
+  return best;
+}
+
 function resolveTemplate(
   template: unknown,
   ctx: StepContext
@@ -459,9 +508,8 @@ export async function runWorkflow(
 
       if (step.action === "search" && step.outputKey === "searchResult") {
         const searchResult = result.data as { apps: AppInfo[] };
-        if (searchResult.apps.length > 0) {
-          ctx.searchResult = searchResult.apps[0];
-        }
+        const chosen = pickBestMatch(searchResult.apps, params.query as string | undefined);
+        if (chosen) ctx.searchResult = chosen;
       }
 
       if (step.action === "versions" && Array.isArray(result.data) && (result.data as unknown[]).length > 0) {
@@ -469,6 +517,7 @@ export async function runWorkflow(
         ctx.oldestVersion = versions[versions.length - 1].version;
         ctx.latestVersion = versions[0].version;
         ctx.versionCount = versions.length;
+        ctx.versionsAvailable = versions.length;
       }
     }
   }
@@ -614,6 +663,7 @@ export async function runWorkflow(
     case "download-oldest": {
       const info = ctx.appInfo as Record<string, unknown> | undefined;
       const dl = ctx.downloadResult as DownloadResult | undefined;
+      const versionsAvailable = (ctx.versionsAvailable as number | undefined) ?? 0;
       if (info && dl) {
         output = {
           app: (info as any).name,
@@ -623,7 +673,11 @@ export async function runWorkflow(
           filePath: dl.filePath,
           fileSize: dl.fileSize,
           sha256: dl.sha256,
-          note: "Oldest available version downloaded",
+          // The version-history endpoint returns only a recent window (often ~20
+          // releases), so "oldest" means the oldest *listed*, not the app's
+          // first-ever release. Say so, or a vuln-research caller will assume
+          // it has the earliest build.
+          note: `Oldest version in the available window (${versionsAvailable} releases listed, not the app's first release); older builds are not served by this endpoint.`,
         };
       }
       break;

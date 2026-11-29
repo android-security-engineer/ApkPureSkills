@@ -656,6 +656,19 @@ interface ContractProbeInput {
 }
 declare function evaluateContract(input: ContractProbeInput): ContractCheck;
 declare function recordDrift(check: string, path: string, ...fields: string[]): void;
+interface RecurringDrift {
+    check: string;
+    path: string;
+    field: string;
+    count: number;
+}
+/**
+ * Fields that recur in the persisted drift log within the age window enough to
+ * be real protocol drift. A single miss (one weird response) is transient; N
+ * misses across sessions means the parser's assumption is wrong.
+ */
+declare function readRecurringDrift(now?: number): RecurringDrift[];
+declare function driftLogPath(): string;
 declare function takePendingDrift(): Array<{
     check: string;
     path: string;
@@ -690,4 +703,4 @@ declare function runWorkflow(workflowName: string, params: StepContext, options?
 }): Promise<WorkflowResult>;
 declare function listWorkflows(): WorkflowDefinition[];
 
-export { ApkPure, ApkPureServer, type AppDetail, type AppInfo, type AppVersion, type AppVersionVariant, type ContractCheck, type ContractReport, type ContractStatus, type DownloadOptions, type DownloadResult, type DriftEntry, MOBILE_ACCOUNT_BASE, MOBILE_ACCOUNT_ROUTES, MOBILE_ANDROID_ROUTES, MOBILE_LEGACY_ROUTES, MOBILE_TRACKING_URL, MOBILE_UPDATE_CONFIG_URL, type MobileAndroidRoute, type MobileAutoUpdateOptions, type MobileBody, MobileClient, type MobileLegacyRoute, type MobileMultipartPart, type MobileProtocol, type MobileQuery, type MobileRequestOptions, type MobileTrackingParams, type SdkConfig, type SearchResult, type ServerEvent, type SkillCallbacks, type SkillRequest, type SkillResponse, type TrendingApp, type WorkflowDefinition, type WorkflowResult, type WorkflowStep, diffReports, encodeMultipart, evaluateContract, handleSkillRequest, listWorkflows, peekPendingDrift, probeContracts, readLastReport, recordDrift, runWorkflow, startServer, takePendingDrift, writeLastReport };
+export { ApkPure, ApkPureServer, type AppDetail, type AppInfo, type AppVersion, type AppVersionVariant, type ContractCheck, type ContractReport, type ContractStatus, type DownloadOptions, type DownloadResult, type DriftEntry, MOBILE_ACCOUNT_BASE, MOBILE_ACCOUNT_ROUTES, MOBILE_ANDROID_ROUTES, MOBILE_LEGACY_ROUTES, MOBILE_TRACKING_URL, MOBILE_UPDATE_CONFIG_URL, type MobileAndroidRoute, type MobileAutoUpdateOptions, type MobileBody, MobileClient, type MobileLegacyRoute, type MobileMultipartPart, type MobileProtocol, type MobileQuery, type MobileRequestOptions, type MobileTrackingParams, type RecurringDrift, type SdkConfig, type SearchResult, type ServerEvent, type SkillCallbacks, type SkillRequest, type SkillResponse, type TrendingApp, type WorkflowDefinition, type WorkflowResult, type WorkflowStep, diffReports, driftLogPath, encodeMultipart, evaluateContract, handleSkillRequest, listWorkflows, peekPendingDrift, probeContracts, readLastReport, readRecurringDrift, recordDrift, runWorkflow, startServer, takePendingDrift, writeLastReport };
