@@ -3309,7 +3309,6 @@ var ApkPure = class {
       const resp = await this.mobile.getDetail(packageName);
       const d = resp.app_detail;
       if (!d) {
-        recordDrift("info", "GET /v3/get_app_detail", "app_detail");
         return null;
       }
       const gaps = [];

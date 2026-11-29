@@ -450,6 +450,16 @@ describe("ApkPure", () => {
   // ---- GetInfo ----
 
   describe("getInfo()", () => {
+    test("unknown package returns null and records no protocol drift", async () => {
+      const { takePendingDrift } = await import("../src/core/contracts.js");
+      takePendingDrift(); // reset
+      mockGetDetail.mockResolvedValueOnce({});
+      const sdk = new ApkPure({ mode: "api", proxy: "http://proxy" });
+      expect(await sdk.getInfo("com.nope")).toBeNull();
+      // A "not found" is not a renamed field; it must not raise a drift alert.
+      expect(takePendingDrift()).toEqual([]);
+    });
+
     test("in auto mode: returns mobile API detail", async () => {
       const sdk = new ApkPure({ mode: "auto", proxy: "http://proxy" });
       const detail = await sdk.getInfo("org.telegram.messenger");

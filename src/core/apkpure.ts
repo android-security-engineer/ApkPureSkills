@@ -374,7 +374,10 @@ export class ApkPure {
       const resp = await this.mobile.getDetail(packageName);
       const d = resp.app_detail;
       if (!d) {
-        recordDrift("info", "GET /v3/get_app_detail", "app_detail");
+        // An empty app_detail for an unknown package is a normal "not found",
+        // not protocol drift — flagging it would let any typo'd package name
+        // raise a false drift alert. Only a *present* but incomplete detail
+        // signals a renamed field.
         return null;
       }
       // Silent degradation guard: the parsers below tolerate absent fields by
