@@ -61,7 +61,7 @@ const program = new Command();
 program
   .name("apkpure")
   .description("APKPure CLI — search, get info, and download Android APKs")
-  .version("1.0.3");
+  .version("1.0.4");
 
 program
   .command("search")
@@ -73,7 +73,15 @@ program
   .option("-j, --json", "Output raw JSON instead of table")
   .action(async (query: string, opts: { mode: string; proxy?: string; page?: string; json?: boolean }) => {
     const client = new ApkPure({ mode: opts.mode as "android" | "web" | "auto" | "api" | "scraping", proxy: opts.proxy });
-    const page = parseInt(opts.page ?? "1", 10);
+    // Validate the page number: parseInt("abc") is NaN, which would silently
+    // flow through as a `null` page in JSON output and query the API with
+    // garbage. Reject it with a clear message instead.
+    const page = Number.parseInt(opts.page ?? "1", 10);
+    if (!Number.isInteger(page) || page < 1) {
+      console.error(`Invalid page: "${opts.page}". Expected a positive integer.`);
+      process.exitCode = 1;
+      return;
+    }
     const result = await client.search(query, page);
 
     if (opts.json) {
@@ -255,7 +263,12 @@ program
     console.log();
     for (const v of versions) {
       const tag = v.versionCode === versions[0]?.versionCode ? " (latest)" : "";
-      console.log(`  ${v.version}${tag}  [${v.type.toUpperCase()}]  code=${v.versionCode}`);
+      // Surface alternate ABI/package variants and the ABIs the primary asset
+      // covers, so a user on a specific architecture knows a matching build
+      // exists instead of silently getting the universal one.
+      const abis = v.nativeCode?.length ? `  ${v.nativeCode.join("/")}` : "";
+      const alt = v.variants && v.variants.length > 1 ? `  (+${v.variants.length - 1} other variants)` : "";
+      console.log(`  ${v.version}${tag}  [${v.type.toUpperCase()}]  code=${v.versionCode}${abis}${alt}`);
     }
     console.log();
     console.log(`Total: ${versions.length} versions.`);

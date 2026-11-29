@@ -1,6 +1,6 @@
 {
   "name": "apkpure",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "CLI tool to search, get info, and download Android APKs from APKPure",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -31,7 +31,9 @@
     "test:watch": "vitest",
     "lint": "tsc --noEmit",
     "cli": "node dist/cli.cjs",
-    "prepublishOnly": "npm run build"
+    "prepublishOnly": "npm run build",
+    "verify:live": "bash scripts/verify-live.sh",
+    "verify:live:quick": "SKIP_DOWNLOAD=1 bash scripts/verify-live.sh"
   },
   "engines": {
     "node": ">=20"

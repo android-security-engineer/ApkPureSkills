@@ -10,15 +10,25 @@ export interface MobileSearchResponse {
   };
 }
 
+export interface MobileIcon {
+  thumbnail?: { url?: string; width?: string; height?: string };
+  original?: { url?: string; width?: string; height?: string };
+}
+
 export interface MobileAppInfo {
   package_name: string;
   title: string;
   icon_url?: string;
+  /** Nested icon; the flat `icon_url` is often empty. */
+  icon?: MobileIcon;
   version_name?: string;
   description_short?: string;
   category?: string;
+  category_name?: string;
   developer?: string;
   rating?: string;
+  review_stars?: number;
+  comment_score_stars?: number;
 }
 
 /**

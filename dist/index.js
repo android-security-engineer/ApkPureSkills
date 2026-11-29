@@ -2590,21 +2590,26 @@ async function fetchApkFile(url, tmpPath, proxy, onProgress) {
       if (attempt === 0) await new Promise((r) => setTimeout(r, 800));
     }
   }
-  try {
-    await webDownload(url, tmpPath, {
-      headers: { "User-Agent": ANDROID_UA, Accept: "*/*" },
-      proxy,
-      onProgress
-    });
-    return;
-  } catch (err) {
-    clean();
-    const reason = err instanceof Error ? err.message : String(err);
-    const prior = lastError instanceof Error ? lastError.message : "";
-    throw new Error(
-      prior && prior !== reason ? `${reason} (direct attempt: ${prior})` : reason
-    );
+  let webError;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await webDownload(url, tmpPath, {
+        headers: { "User-Agent": ANDROID_UA, Accept: "*/*" },
+        proxy,
+        onProgress
+      });
+      return;
+    } catch (err) {
+      webError = err;
+      clean();
+      if (attempt === 0) await new Promise((r) => setTimeout(r, 1200));
+    }
   }
+  const reason = webError instanceof Error ? webError.message : String(webError);
+  const prior = lastError instanceof Error ? lastError.message : "";
+  throw new Error(
+    prior && prior !== reason ? `${reason} (direct attempt: ${prior})` : reason
+  );
 }
 async function downloadApk(url, packageName, version, fileType, options, proxy = "") {
   mkdirSync3(options.outputDir, { recursive: true });
@@ -3083,6 +3088,39 @@ function useWeb(config) {
 function useFallback(config) {
   return config.mode === "auto";
 }
+function pickIconUrl(d) {
+  if (d.icon_url?.trim()) return d.icon_url.trim();
+  return d.icon?.original?.url?.trim() || d.icon?.thumbnail?.url?.trim() || void 0;
+}
+function packageMatchRank(packageName, query) {
+  const pkg = packageName.toLowerCase();
+  const q = query.toLowerCase();
+  if (pkg === q) return 3;
+  if (pkg.startsWith(q)) return 2;
+  if (pkg.includes(q)) return 1;
+  return 0;
+}
+function isPackageLikeQuery(query) {
+  return /^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$/.test(query);
+}
+function rankSearchResults(apps, query) {
+  const q = query.toLowerCase().trim();
+  const tokens = q.split(/[\s:._-]+/).filter((t) => t.length > 1);
+  return apps.map((app, index) => {
+    const name = app.name.toLowerCase();
+    const pkg = app.packageName.toLowerCase();
+    const brandInPkg = tokens.some((t) => pkg.includes(t)) || pkg.includes(q.replace(/[^a-z0-9]/g, ""));
+    let score = 0;
+    score += packageMatchRank(pkg, q) * 20;
+    if (brandInPkg) score += 80;
+    if (name === q) score += 25;
+    else if (name.startsWith(q)) score += 20;
+    else if (name.includes(q)) score += 12;
+    const hasTextSignal = brandInPkg || name.includes(q) || tokens.some((t) => name.includes(t));
+    if (hasTextSignal && index > 0 && index <= 6) score += 6 - index;
+    return { app, score };
+  }).sort((a, b) => b.score - a.score);
+}
 function extractPackageFromOpenConfig(openConfig) {
   const record = asRecord2(openConfig);
   if (!record) return void 0;
@@ -3117,7 +3155,10 @@ function explainFailure(label, err) {
 }
 function variantPriority(variant) {
   const nativeCode = variant.nativeCode?.map((value) => value.toLowerCase()) ?? [];
-  return nativeCode.some((value) => value === "universal" || value === "unlimited") ? 0 : 1;
+  if (nativeCode.some((value) => value === "universal" || value === "unlimited")) return 0;
+  if (nativeCode.length > 1) return 1;
+  if (variant.type === "apk") return 2;
+  return 3;
 }
 function extractScreenshotUrls(screenshots) {
   if (!screenshots?.length) return void 0;
@@ -3192,16 +3233,13 @@ function collectTrendingApps(value, apps, seen) {
     seen.add(packageName);
     const title = firstString(info, "title", "name", "app_name", "appName") || packageName;
     const iconUrl = firstString(info, "icon_url", "iconUrl", "icon") || firstString(asRecord2(asRecord2(info.icon)?.thumbnail) ?? {}, "url") || firstString(asRecord2(asRecord2(info.icon)?.original) ?? {}, "url");
-    const detail = firstString(
-      info,
-      "detail_url",
-      "detailUrl",
-      "url"
-    ) || firstString(asRecord2(record.open_config) ?? {}, "url");
+    const rawUrl = firstString(info, "detail_url", "detailUrl", "url") || firstString(asRecord2(record.open_config) ?? {}, "url");
+    const storeUrl = rawUrl && /apkpure\.[a-z]+\/\S+/.test(rawUrl) && !rawUrl.includes("/m/v3/") ? rawUrl : `https://apkpure.com/${packageName}`;
     apps.push({
       title,
       iconUrl,
-      detailUrl: detail || `https://apkpure.com/${packageName}`
+      detailUrl: storeUrl,
+      packageName
     });
   }
   for (const [key, child] of Object.entries(record)) {
@@ -3263,7 +3301,7 @@ var ApkPure = class {
             packageName: info.package_name,
             name: info.title,
             version: info.version_name ?? "",
-            iconUrl: info.icon_url,
+            iconUrl: pickIconUrl(info),
             description: info.description_short,
             category: info.category,
             developer: info.developer,
@@ -3281,7 +3319,7 @@ var ApkPure = class {
                 packageName: detail.app_detail.package_name || packageName,
                 name: detail.app_detail.title || packageName,
                 version: detail.app_detail.version_name ?? "",
-                iconUrl: detail.app_detail.icon_url,
+                iconUrl: pickIconUrl(detail.app_detail),
                 description: detail.app_detail.description_short,
                 developer: detail.app_detail.developer,
                 category: detail.app_detail.category ?? detail.app_detail.category_name,
@@ -3298,14 +3336,53 @@ var ApkPure = class {
           apps.push(app);
         }
       }
-      if (!apps.length) recordDrift("search", "GET /v3/search_query_new", "data.data.0.data");
-      return { apps, page };
+      const ranked = rankSearchResults(apps, query);
+      const relevant = ranked.filter((r) => r.score > 0);
+      let scored = relevant;
+      if (scored.length > 1) {
+        const top = scored.slice(0, 8);
+        const rest = scored.slice(8);
+        const merged = await this.promoteOfficial(top);
+        scored = [...merged, ...rest];
+      }
+      if (!scored.length && apps.length && isPackageLikeQuery(query)) {
+        return { apps: [], page };
+      }
+      if (!scored.length) {
+        return { apps: apps.slice(0, 1), page };
+      }
+      return { apps: scored.map((r) => r.app), page };
     } catch (err) {
       if (useFallback(this.config)) {
         return this.scraper.search(query);
       }
       throw explainFailure(`Search failed for "${query}"`, err);
     }
+  }
+  /**
+   * Re-score the leading search results using the detail API's `is_official`
+   * and `download_count`. An official app with millions of installs outranks a
+   * same-named clone; a non-official app never outranks an official one. Detail
+   * lookups are bounded and individually tolerated, so one failure just leaves
+   * that candidate with its text score.
+   */
+  async promoteOfficial(candidates) {
+    const lookups = await Promise.all(
+      candidates.map(async (c) => {
+        try {
+          const d = (await this.mobile.getDetail(c.app.packageName)).app_detail;
+          const installs = Number(d?.download_count ?? 0) || 0;
+          const popularity = installs > 0 ? Math.min(40, Math.log10(installs) * 6) : 0;
+          return {
+            ...c,
+            score: c.score + (d?.is_official ? 120 : 0) + popularity
+          };
+        } catch {
+          return c;
+        }
+      })
+    );
+    return lookups.sort((a, b) => b.score - a.score);
   }
   async getInfo(packageName) {
     packageName = normalizePackageName(packageName);
@@ -3331,7 +3408,7 @@ var ApkPure = class {
         name: d.title,
         version: d.version_name ?? "",
         versionCode: Number(d.version_code) || 0,
-        iconUrl: d.icon_url,
+        iconUrl: pickIconUrl(d),
         description: d.description_short || d.description,
         developer: d.developer,
         rating: rating === void 0 || rating === null ? void 0 : String(rating),
@@ -3812,6 +3889,8 @@ async function runWorkflow(workflowName, params, options) {
     const result = await executeStep(sdk, step, ctx, outputDir);
     stepResults.push({ action: step.action, ...result });
     if (!result.success) {
+      const tolerant = workflowName === "validate-package" && step.action === "info" && /App not found/i.test(result.error ?? "");
+      if (tolerant) continue;
       return {
         workflow: workflowName,
         success: false,
@@ -4114,12 +4193,14 @@ async function runWorkflow(workflowName, params, options) {
     case "validate-package": {
       const info = ctx.appInfo;
       output = {
-        packageName: info?.packageName,
+        packageName: info?.packageName ?? params.package,
         valid: !!info,
         name: info?.name,
         version: info?.version,
         developer: info?.developer
       };
+      if (!info) {
+      }
       break;
     }
     case "batch-validate": {

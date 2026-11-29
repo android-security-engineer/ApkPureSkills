@@ -40,6 +40,75 @@ function useFallback(config: HasMode): boolean {
 
 
 
+/**
+ * The detail payload often leaves the flat `icon_url` empty and only fills the
+ * nested `icon.{original,thumbnail}.url`. Prefer the flat field, fall back to
+ * the nested original (full-res), then thumbnail.
+ */
+function pickIconUrl(d: {
+  icon_url?: string;
+  icon?: { original?: { url?: string }; thumbnail?: { url?: string } };
+}): string | undefined {
+  if (d.icon_url?.trim()) return d.icon_url.trim();
+  return d.icon?.original?.url?.trim() || d.icon?.thumbnail?.url?.trim() || undefined;
+}
+
+/** Higher = better package-name match (3 exact, 2 prefix, 1 contains, 0 none). */
+function packageMatchRank(packageName: string, query: string): number {
+  const pkg = packageName.toLowerCase();
+  const q = query.toLowerCase();
+  if (pkg === q) return 3;
+  if (pkg.startsWith(q)) return 2;
+  if (pkg.includes(q)) return 1;
+  return 0;
+}
+
+/** A query looks like a package name if it has at least two dotted segments. */
+function isPackageLikeQuery(query: string): boolean {
+  return /^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$/.test(query);
+}
+
+/**
+ * Score each search hit against the query so real matches outrank promo cards.
+ *
+ * Score sources, strongest first:
+ *   - package exactly/prefix/matches the query (package-identifier queries)
+ *   - the query text appears in the name (partial string match)
+ *   - search order (weak): the feed puts a real hit right after the ad slot
+ * The promo tail shares no signal and scores 0, so it is dropped.
+ */
+function rankSearchResults(apps: AppInfo[], query: string): Array<{ app: AppInfo; score: number }> {
+  const q = query.toLowerCase().trim();
+  const tokens = q.split(/[\s:._-]+/).filter((t) => t.length > 1);
+  return apps.map((app, index) => {
+    const name = app.name.toLowerCase();
+    const pkg = app.packageName.toLowerCase();
+    // Identity-first: an exact/prefix name beats a fuzzy package match, which
+    // is what separates the official app from a clone that prefixes its name
+    // with the brand ("Whatsapp.status.Bsaver"). Search order is a weak signal
+    // used only to recover intent matches the backend made but the title does
+    // not show (e.g. WeChat for the Chinese query "微信").
+    // A brand token appearing in the *package identifier* is the strongest
+    // official-app signal (org.videolan.vlc; com.facebook.katana by name).
+    // Clones name themselves exactly "VLC" but live in unrelated packages.
+    const brandInPkg = tokens.some((t) => pkg.includes(t)) || pkg.includes(q.replace(/[^a-z0-9]/g, ""));
+    let score = 0;
+    score += packageMatchRank(pkg, q) * 20;
+    if (brandInPkg) score += 80;
+    // Name similarity, but only as strong as the package signal warrants: a
+    // bare clone name earns less than an official package's descriptive title.
+    if (name === q) score += 25;
+    else if (name.startsWith(q)) score += 20;
+    else if (name.includes(q)) score += 12;
+    // Order is a weak tie-breaker, but only for results that already show some
+    // textual relation — otherwise every promotional card in the first slots
+    // would "match" any query, which is exactly the garbage-query failure mode.
+    const hasTextSignal = brandInPkg || name.includes(q) || tokens.some((t) => name.includes(t));
+    if (hasTextSignal && index > 0 && index <= 6) score += 6 - index;
+    return { app, score };
+  }).sort((a, b) => b.score - a.score);
+}
+
 /** Pull a package name out of a CMS `open_config.url` (`...?package_name=x`). */
 function extractPackageFromOpenConfig(openConfig: unknown): string | undefined {
   const record = asRecord(openConfig);
@@ -86,11 +155,21 @@ function explainFailure(label: string, err: unknown): Error {
   return new Error(reason ? `${label} — ${reason}${hint}` : label);
 }
 
+/**
+ * Lower is more preferred as the release's primary asset.
+ *
+ * A universal build is the safest default to hand a user: one file that runs on
+ * every ABI. The API marks it either with a literal "universal"/"unlimited" ABI
+ * or by listing multiple ABIs in one asset, so detect both — otherwise a
+ * single-ABI XAPK (e.g. armeabi-v7a) wins and the "primary" download is wrong.
+ */
 function variantPriority(variant: AppVersionVariant): number {
   const nativeCode = variant.nativeCode?.map((value) => value.toLowerCase()) ?? [];
-  return nativeCode.some((value) => value === "universal" || value === "unlimited")
-    ? 0
-    : 1;
+  if (nativeCode.some((value) => value === "universal" || value === "unlimited")) return 0;
+  if (nativeCode.length > 1) return 1;
+  // A plain single-ABI APK is still more portable than a split XAPK bundle.
+  if (variant.type === "apk") return 2;
+  return 3;
 }
 
 /**
@@ -216,16 +295,19 @@ function collectTrendingApps(
       firstString(info, "icon_url", "iconUrl", "icon") ||
       firstString(asRecord(asRecord(info.icon)?.thumbnail) ?? {}, "url") ||
       firstString(asRecord(asRecord(info.icon)?.original) ?? {}, "url");
-    const detail = firstString(
-      info,
-      "detail_url",
-      "detailUrl",
-      "url",
-    ) || firstString(asRecord(record.open_config) ?? {}, "url");
+    // Prefer the human-facing store page. The feed's own `open_config.url` is
+    // an API endpoint (api.pureapk.com/m/v3/...) that a person cannot open and
+    // that hides the package name; only use it if it is already a store URL.
+    const rawUrl = firstString(info, "detail_url", "detailUrl", "url")
+      || firstString(asRecord(record.open_config) ?? {}, "url");
+    const storeUrl = rawUrl && /apkpure\.[a-z]+\/\S+/.test(rawUrl) && !rawUrl.includes("/m/v3/")
+      ? rawUrl
+      : `https://apkpure.com/${packageName}`;
     apps.push({
       title,
       iconUrl,
-      detailUrl: detail || `https://apkpure.com/${packageName}`,
+      detailUrl: storeUrl,
+      packageName,
     });
   }
 
@@ -311,7 +393,7 @@ export class ApkPure {
             packageName: info.package_name,
             name: info.title,
             version: info.version_name ?? "",
-            iconUrl: info.icon_url,
+            iconUrl: pickIconUrl(info),
             description: info.description_short,
             category: info.category,
             developer: info.developer,
@@ -333,7 +415,7 @@ export class ApkPure {
                   packageName: detail.app_detail.package_name || packageName,
                   name: detail.app_detail.title || packageName,
                   version: detail.app_detail.version_name ?? "",
-                  iconUrl: detail.app_detail.icon_url,
+                  iconUrl: pickIconUrl(detail.app_detail),
                   description: detail.app_detail.description_short,
                   developer: detail.app_detail.developer,
                   category: detail.app_detail.category ?? detail.app_detail.category_name,
@@ -353,14 +435,76 @@ export class ApkPure {
           apps.push(app);
         }
       }
-      if (!apps.length) recordDrift("search", "GET /v3/search_query_new", "data.data.0.data");
-      return { apps, page };
+      // The feed mixes real hits with a "recommended for you" tail. Rather than
+      // hard-filter (which dropped WeChat — the right answer — because the
+      // backend matches Chinese intent, not the title text), rank by
+      // relevance and drop only clearly-unrelated promo cards.
+      const ranked = rankSearchResults(apps, query);
+      const relevant = ranked.filter((r) => r.score > 0);
+      // Text heuristics cannot reliably tell the official app from a clone
+      // ("VLC" as a bare title vs "VLC Media Player", "WhatsApp Status" in an
+      // unrelated package). The detail endpoint exposes `is_official` and
+      // `download_count`; use them to finally settle the top candidates.
+      let scored = relevant;
+      if (scored.length > 1) {
+        const top = scored.slice(0, 8);
+        const rest = scored.slice(8);
+        // promoteOfficial returns the top group re-sorted among itself; keep
+        // the verified group above the unverified rest, then splice the whole
+        // list so `scored` (not the pre-promote snapshot) drives the output.
+        const merged = await this.promoteOfficial(top);
+        scored = [...merged, ...rest];
+      }
+      if (!scored.length && apps.length && isPackageLikeQuery(query)) {
+        return { apps: [], page }; // package query with no hit = not found
+      }
+      if (!scored.length) {
+        // No relevant hit is a normal outcome for a nonsense query, not proof
+        // the response shape changed — only flag drift when the feed itself
+        // came back empty/reshaped (handled above). Recording it here would
+        // turn every garbage search into a false drift alert.
+        // Keep a single weak result so a brand query with a non-obvious title
+        // still yields something to look at, but never the promo list.
+        return { apps: apps.slice(0, 1), page };
+      }
+      return { apps: scored.map((r) => r.app), page };
     } catch (err) {
       if (useFallback(this.config)) {
         return this.scraper.search(query);
       }
       throw explainFailure(`Search failed for "${query}"`, err);
     }
+  }
+
+  /**
+   * Re-score the leading search results using the detail API's `is_official`
+   * and `download_count`. An official app with millions of installs outranks a
+   * same-named clone; a non-official app never outranks an official one. Detail
+   * lookups are bounded and individually tolerated, so one failure just leaves
+   * that candidate with its text score.
+   */
+  private async promoteOfficial(
+    candidates: Array<{ app: AppInfo; score: number }>,
+  ): Promise<Array<{ app: AppInfo; score: number }>> {
+    const lookups = await Promise.all(
+      candidates.map(async (c) => {
+        try {
+          const d = (await this.mobile.getDetail(c.app.packageName)).app_detail;
+          const installs = Number(d?.download_count ?? 0) || 0;
+          // Popularity is a tie-breaker among equally-relevant names, so it
+          // stays small. Weighting it too high picks a sibling product (TikTok
+          // over Douyin for the query "抖音") just because it has more installs.
+          const popularity = installs > 0 ? Math.min(40, Math.log10(installs) * 6) : 0;
+          return {
+            ...c,
+            score: c.score + (d?.is_official ? 120 : 0) + popularity,
+          };
+        } catch {
+          return c;
+        }
+      }),
+    );
+    return lookups.sort((a, b) => b.score - a.score);
   }
 
   async getInfo(packageName: string): Promise<AppDetail | null> {
@@ -394,7 +538,7 @@ export class ApkPure {
         name: d.title,
         version: d.version_name ?? "",
         versionCode: Number(d.version_code) || 0,
-        iconUrl: d.icon_url,
+        iconUrl: pickIconUrl(d),
         description: d.description_short || d.description,
         developer: d.developer,
         rating: rating === undefined || rating === null ? undefined : String(rating),

@@ -72,7 +72,10 @@ export interface DownloadResult {
 export interface TrendingApp {
   title: string;
   iconUrl: string;
+  /** Canonical human-facing page, e.g. https://apkpure.com/<package>. */
   detailUrl: string;
+  /** The Android package name — needed for info/download. */
+  packageName?: string;
 }
 
 export interface SdkConfig {

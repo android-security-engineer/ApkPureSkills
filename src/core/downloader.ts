@@ -37,22 +37,30 @@ async function fetchApkFile(
   }
 
   // Plain Node fetch failed twice (expired token, CDN hiccup, or a JA3 gate);
-  // try the browser-fingerprint transport once before surfacing the error.
-  try {
-    await webDownload(url, tmpPath, {
-      headers: { "User-Agent": ANDROID_UA, Accept: "*/*" },
-      proxy,
-      onProgress,
-    });
-    return;
-  } catch (err) {
-    clean();
-    const reason = err instanceof Error ? err.message : String(err);
-    const prior = lastError instanceof Error ? lastError.message : "";
-    throw new Error(
-      prior && prior !== reason ? `${reason} (direct attempt: ${prior})` : reason
-    );
+  // try the browser-fingerprint transport with its own retry before surfacing
+  // the error. Four attempts total, so a single transient CDN reset on an
+  // otherwise-good link does not fail the download.
+  let webError: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await webDownload(url, tmpPath, {
+        headers: { "User-Agent": ANDROID_UA, Accept: "*/*" },
+        proxy,
+        onProgress,
+      });
+      return;
+    } catch (err) {
+      webError = err;
+      clean();
+      if (attempt === 0) await new Promise((r) => setTimeout(r, 1200));
+    }
   }
+
+  const reason = webError instanceof Error ? webError.message : String(webError);
+  const prior = lastError instanceof Error ? lastError.message : "";
+  throw new Error(
+    prior && prior !== reason ? `${reason} (direct attempt: ${prior})` : reason
+  );
 }
 
 export async function downloadApk(

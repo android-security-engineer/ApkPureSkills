@@ -289,6 +289,63 @@ describe("ApkPure", () => {
   // ---- Search ----
 
   describe("search()", () => {
+    test("drops recommendation cards unrelated to the query", async () => {
+      mockSearch.mockResolvedValueOnce({
+        data: { data: [{ data: [
+          { app_info: { package_name: "com.justplay.app", title: "JustPlay", version_name: "1" } },
+          { app_info: { package_name: "com.whatsapp", title: "WhatsApp", version_name: "2" } },
+        ] }] },
+      });
+      const sdk = new ApkPure({ mode: "api", proxy: "http://proxy" });
+      const r = await sdk.search("whatsapp");
+      expect(r.apps.map((a) => a.packageName)).toEqual(["com.whatsapp"]);
+    });
+
+    test("a garbage query does not return the recommended-for-you list", async () => {
+      mockSearch.mockResolvedValueOnce({
+        data: { data: [{ data: [
+          { app_info: { package_name: "com.justplay.app", title: "JustPlay", version_name: "1" } },
+          { app_info: { package_name: "sg.bigo.live", title: "Bigo Live", version_name: "1" } },
+        ] }] },
+      });
+      const sdk = new ApkPure({ mode: "api", proxy: "http://proxy" });
+      const r = await sdk.search("zzzqqqxxxyyy");
+      // At most one weak fallback hit, never the whole promoted list.
+      expect(r.apps.length).toBeLessThanOrEqual(1);
+    });
+
+    test("official app outranks a same-named clone via detail metadata", async () => {
+      // Feed: ad, clone named exactly "VLC" in a junk package, official.
+      mockSearch.mockResolvedValueOnce({
+        data: { data: [{ data: [
+          { app_info: { package_name: "com.justplay.app", title: "JustPlay", version_name: "1" } },
+          { app_info: { package_name: "com.clone.junk", title: "VLC", version_name: "1" } },
+          { app_info: { package_name: "org.videolan.vlc", title: "VLC Media Player", version_name: "3" } },
+        ] }] },
+      });
+      mockGetDetail.mockImplementation(async (pkg: string) =>
+        pkg === "org.videolan.vlc"
+          ? { app_detail: { title: "VLC", package_name: pkg, version_name: "3", is_official: true, download_count: "9000000" } }
+          : { app_detail: { title: "VLC", package_name: pkg, version_name: "1", is_official: false, download_count: "500" } },
+      );
+      const sdk = new ApkPure({ mode: "api", proxy: "http://proxy" });
+      const r = await sdk.search("VLC");
+      expect(r.apps[0].packageName).toBe("org.videolan.vlc");
+    });
+
+    test("a package-like query floats the exact package first", async () => {
+      mockSearch.mockResolvedValueOnce({
+        data: { data: [{ data: [
+          { app_info: { package_name: "com.justplay.app", title: "JustPlay", version_name: "1" } },
+          { app_info: { package_name: "com.whatsapp", title: "WhatsApp", version_name: "2" } },
+          { app_info: { package_name: "com.whatsapp.w4b", title: "WhatsApp Business", version_name: "3" } },
+        ] }] },
+      });
+      const sdk = new ApkPure({ mode: "api", proxy: "http://proxy" });
+      const r = await sdk.search("com.whatsapp");
+      expect(r.apps[0].packageName).toBe("com.whatsapp");
+    });
+
     test("in auto mode: uses mobile API first", async () => {
       const sdk = new ApkPure({ mode: "auto", proxy: "http://proxy" });
       const result = await sdk.search("telegram");
@@ -508,6 +565,21 @@ describe("ApkPure", () => {
       expect(result).toBeNull();
     });
 
+    test("falls back to nested icon when flat icon_url is empty", async () => {
+      mockGetDetail.mockResolvedValueOnce({
+        app_detail: {
+          title: "TestApp",
+          package_name: "com.test",
+          version_name: "1.0",
+          icon_url: "",
+          icon: { original: { url: "https://icon.original.png" } },
+        },
+      });
+      const sdk = new ApkPure({ mode: "api", proxy: "http://proxy" });
+      const d = await sdk.getInfo("com.test");
+      expect(d?.iconUrl).toBe("https://icon.original.png");
+    });
+
     test("maps all AppDetail fields from mobile response", async () => {
       mockGetDetail.mockResolvedValueOnce({
         app_detail: {
@@ -609,6 +681,26 @@ describe("ApkPure", () => {
   // ---- GetVersions ----
 
   describe("getVersions()", () => {
+    test("prefers a universal (multi-ABI) asset as the primary download", async () => {
+      mockGetVersionHistory.mockResolvedValueOnce({
+        version_list: [
+          { version_name: "9.2", version_code: 920, native_code: ["armeabi-v7a"],
+            asset: { url: "https://dl/v7a.xapk", type: "XAPK", size: 97 } },
+          { version_name: "9.2", version_code: 920, native_code: ["arm64-v8a"],
+            asset: { url: "https://dl/v8a.xapk", type: "XAPK", size: 108 } },
+          { version_name: "9.2", version_code: 920,
+            native_code: ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"],
+            asset: { url: "https://dl/universal.apk", type: "APK", size: 156 } },
+        ],
+      });
+      const sdk = new ApkPure({ mode: "api", proxy: "http://proxy" });
+      const v = await sdk.getVersions("com.spotify.music");
+      expect(v).toHaveLength(1);
+      expect(v[0].downloadUrl).toBe("https://dl/universal.apk");
+      expect(v[0].type).toBe("apk");
+      expect(v[0].variants).toHaveLength(3);
+    });
+
     test("uses mobile version history in android mode", async () => {
       const sdk = new ApkPure({ mode: "android", proxy: "http://proxy" });
       const versions = await sdk.getVersions("com.test");

@@ -50,6 +50,12 @@ apkpure search "微信"
 
 Default output is human-readable. Add `--json` for machine-readable output.
 
+Results are **relevance-ranked and de-cloned**: the feed's paid/"recommended"
+cards and same-named clones are pushed down, and the official app (verified via
+the detail API's `is_official` + download count) is floated to the top. A
+package-name query (`apkpure search com.whatsapp`) puts the exact package first.
+A query that matches nothing returns a single weak fallback, never the promo list.
+
 Output fields: package name (needed for subsequent commands), app name, version, developer, category, rating.
 
 ### Step 2: Get Info
@@ -176,7 +182,7 @@ apkpure workflow <name> [options]
 | `search-and-report` | `-q "Telegram"` | Search → info + all versions |
 | `search-intelligence` | `-q "WeChat"` | Search → deep intelligence report |
 | `quick-lookup` | `-q "VPN"` | Search → return key metadata only |
-| `explore-category` | `-q "games"` | Search → structured app listing |
+| `explore-category` | `-q "games"` | Keyword search → structured listing (APKPure's category API is offline, so this searches, it does not browse categories) |
 
 ### Package-based Workflows (input package name)
 

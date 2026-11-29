@@ -368,10 +368,15 @@ describe("workflows", () => {
       expect(output.name).toBe("TestApp");
     });
 
-    test("validate-package — returns invalid for non-existent app", async () => {
+    test("validate-package — non-existent app is a valid run with valid:false", async () => {
       mockGetInfo.mockResolvedValueOnce(null);
       const result = await runWorkflow("validate-package", { package: "com.nonexistent" });
-      expect(result.success).toBe(false);
+      // The workflow's job is to *report* validity; "does not exist" is not a
+      // tool failure. Callers branch on output.valid.
+      expect(result.success).toBe(true);
+      const output = result.output as any;
+      expect(output.valid).toBe(false);
+      expect(output.packageName).toBe("com.nonexistent");
     });
 
     test("batch-validate — validates multiple packages", async () => {

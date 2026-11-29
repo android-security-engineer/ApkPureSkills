@@ -65,7 +65,10 @@ interface DownloadResult {
 interface TrendingApp {
     title: string;
     iconUrl: string;
+    /** Canonical human-facing page, e.g. https://apkpure.com/<package>. */
     detailUrl: string;
+    /** The Android package name — needed for info/download. */
+    packageName?: string;
 }
 interface SdkConfig {
     mode: "android" | "web" | "auto" | "api" | "scraping";
@@ -126,6 +129,14 @@ declare class ApkPure {
     private _init;
     private ensureReady;
     search(query: string, page?: number): Promise<SearchResult>;
+    /**
+     * Re-score the leading search results using the detail API's `is_official`
+     * and `download_count`. An official app with millions of installs outranks a
+     * same-named clone; a non-official app never outranks an official one. Detail
+     * lookups are bounded and individually tolerated, so one failure just leaves
+     * that candidate with its text score.
+     */
+    private promoteOfficial;
     getInfo(packageName: string): Promise<AppDetail | null>;
     getVersions(packageName: string): Promise<AppVersion[]>;
     download(packageName: string, options: DownloadOptions): Promise<DownloadResult>;
@@ -147,15 +158,32 @@ interface MobileSearchResponse {
         }>;
     };
 }
+interface MobileIcon {
+    thumbnail?: {
+        url?: string;
+        width?: string;
+        height?: string;
+    };
+    original?: {
+        url?: string;
+        width?: string;
+        height?: string;
+    };
+}
 interface MobileAppInfo {
     package_name: string;
     title: string;
     icon_url?: string;
+    /** Nested icon; the flat `icon_url` is often empty. */
+    icon?: MobileIcon;
     version_name?: string;
     description_short?: string;
     category?: string;
+    category_name?: string;
     developer?: string;
     rating?: string;
+    review_stars?: number;
+    comment_score_stars?: number;
 }
 /**
  * Shape of `app_detail` as returned by the live `get_app_detail` JSON

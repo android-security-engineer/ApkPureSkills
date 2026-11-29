@@ -495,6 +495,14 @@ export async function runWorkflow(
     stepResults.push({ action: step.action, ...result });
 
     if (!result.success) {
+      // `validate-package` exists to report whether a package exists, so a
+      // missing package is a valid outcome (valid:false), not a failure. Any
+      // other step failing, or any other workflow, still aborts.
+      const tolerant =
+        workflowName === "validate-package" &&
+        step.action === "info" &&
+        /App not found/i.test(result.error ?? "");
+      if (tolerant) continue;
       return {
         workflow: workflowName,
         success: false,
@@ -800,14 +808,21 @@ export async function runWorkflow(
       break;
     }
     case "validate-package": {
+      // The purpose is to *report* validity, so "does not exist" is a successful
+      // run with valid:false, not a workflow failure. Agents branch on
+      // output.valid, and a failure makes it look like the tool broke.
       const info = ctx.appInfo as Record<string, unknown> | undefined;
       output = {
-        packageName: (info as any)?.packageName,
+        packageName: (info as any)?.packageName ?? params.package,
         valid: !!info,
         name: (info as any)?.name,
         version: (info as any)?.version,
         developer: (info as any)?.developer,
       };
+      if (!info) {
+        // Allow the validate-only workflow to finish despite the info step
+        // reporting "App not found" below; see the special-case in the loop.
+      }
       break;
     }
     case "batch-validate": {

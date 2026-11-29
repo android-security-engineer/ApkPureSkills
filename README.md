@@ -192,6 +192,19 @@ identifiers only. If you need an iOS-specific result set, use a dedicated iOS
 store (e.g. Apple's App Store API); this tool intentionally does not simulate
 one.
 
+## Verifying It Actually Works
+
+`scripts/verify-live.sh` runs the real API and CDN (not mocks) across many
+cases — several queries, packages, both file types, every workflow, real
+downloads with SHA256 + zip integrity, concurrent downloads, HTTP/SSE
+contract, and SDK parity — repeating read-only cases to catch flakiness:
+
+```bash
+npm run verify:live         # full (includes downloads)
+npm run verify:live:quick   # skip downloads
+REPEATS=3 npm run verify:live
+```
+
 ## Protocol Drift Detection
 
 Every response shape this tool reads is an undocumented APKPure contract, so a
@@ -283,7 +296,7 @@ apkpure workflow download-by-name --query "Telegram"
 | `search-and-report` | `-q <query>` | Search + info + versions without package name |
 | `search-intelligence` | `-q <query>` | Search + deep intelligence report |
 | `quick-lookup` | `-q <query>` | Search + return key metadata only |
-| `explore-category` | `-q <query>` | Search + structured app listing |
+| `explore-category` | `-q <query>` | Keyword search → structured listing (not a live category browse) |
 
 #### Package-based (input package name)
 

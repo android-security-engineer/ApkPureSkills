@@ -1,0 +1,73 @@
+# Changelog
+
+## 1.0.4 — capability audit + live multi-case verification
+
+Every surfaced capability is now exercised against the **real** API and CDN
+(not mocks) by `scripts/verify-live.sh` (`npm run verify:live`), which repeats
+read-only cases and checks output content, file integrity, concurrency, the
+HTTP/SSE contract, and SDK parity.
+
+### Fixed (found by the audit)
+
+- **Search ranking**: results are relevance-ranked and de-cloned. Paid /
+  "recommended" cards and same-named clones no longer lead. The official app is
+  confirmed via the detail API's `is_official` + download count and floated to
+  the top (`VLC`, `WhatsApp`, `Telegram`, `Instagram`, `YouTube`, `Spotify`,
+  `微信` → WeChat, `支付宝` → Alipay all lead correctly in the live suite).
+  Package-name queries put the exact package first. A nonsense query returns a
+  single weak fallback, never the promo list.
+- **`validate-package` semantics**: a non-existent package is a successful run
+  with `valid: false`, not a workflow failure — agents branch on `output.valid`.
+- **Primary asset selection**: when a release has multiple ABI/package variants,
+  the primary download is the universal (multi-ABI) one, not a single-ABI split
+  (previously a `armeabi-v7a` XAPK could win over the universal APK).
+- **Downloads**: retry the browser-fingerprint transport too (four attempts
+  total); reject 0-byte / truncated CDN responses; unique per-process temp
+  files so concurrent same-dir downloads do not clobber each other.
+- **Drift telemetry noise**: a nonsense search query no longer records protocol
+  drift (it is a normal "no match"), and `contracts --json` `ok` matches the
+  runtime check; test runs no longer pollute `~/.apkpure` (honours
+  `APKPURE_STATE_DIR`).
+- **Icons**: `iconUrl`/search icons were empty because the payload puts the image
+  under nested `icon.original`; now falls back to it.
+- **trending**: `detailUrl` is the human-facing store page and `packageName` is
+  included (previously it pointed at an API URL a person cannot open).
+- **`search --page`**: a non-integer/negative value is rejected with a clear
+  message instead of leaking `null` into JSON and querying garbage.
+- **`versions` (text)**: shows the primary asset's ABIs and a "+N other
+  variants" hint so architecture-specific builds are discoverable.
+
+### Added
+
+- `scripts/verify-live.sh` — live multi-case verifier (queries × repeats,
+  packages × repeats, every workflow, real downloads with SHA256 + zip CRC,
+  concurrent downloads, error-message checks, SDK/handler parity).
+- `scripts/verify-server.sh` — HTTP API + SSE contract verifier (21 cases).
+- `npm run verify:live` / `verify:live:quick`.
+
+## 1.0.3 — full capability audit
+
+- `pickBestMatch` no longer downloads the promoted ad slot for name-based workflows.
+- curl_cffi download path checks HTTP status (an expired-token empty 403 was
+  reported as a successful 0-byte file).
+- Concurrent downloads use unique temp files (fixes intermittent `rename ENOENT`
+  in `verify-and-download` under parallel sessions).
+- SSE client cleanup on abrupt disconnect (`clients` no longer leaks).
+- Server emits `action:error` (not `action:complete`) for handler-reported failures.
+- `download-oldest` is documented and reported as the oldest *listed* release.
+
+## 1.0.2 — protocol drift detection
+
+- `apkpure contracts` (field-level contract probe, backend signals, `--record`
+  snapshot + diff, non-zero exit on drift).
+- `doctor` prints a contract summary; `recordDrift()` runtime telemetry persisted
+  to `~/.apkpure/drift-events.jsonl` (recurs ≥3× in 7d to count).
+- `scripts/watch-contracts.sh` cron canary.
+- Input normalization, download stream integrity/backpressure.
+
+## 1.0.1 — make the default Android flow work again
+
+- `get_app_detail`: JSON call (the Nano/Proto POST returns HTTP 555).
+- `trending`: Android `get_top` feed (website is Cloudflare-blocked, and
+  `get_market_rank` is empty on the live host).
+- Surfaced underlying error causes; correct non-zero exit codes; layered doctor.
