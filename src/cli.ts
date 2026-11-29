@@ -9,6 +9,43 @@ import { detectProxy } from "./utils/proxy.js";
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { startServer } from "./server.js";
+import {
+  probeContracts,
+  diffReports,
+  readLastReport,
+  writeLastReport,
+  reportPath,
+  peekPendingDrift,
+  type ContractReport,
+  type ContractCheck,
+} from "./core/contracts.js";
+import { MobileClient } from "./client/mobile-client.js";
+import { createRequire } from "node:module";
+
+const PKG_VERSION: string = (() => {
+  try {
+    return (createRequire(import.meta.url)("../package.json") as { version: string }).version;
+  } catch {
+    return "0.0.0";
+  }
+})();
+
+function printContractReport(report: ContractReport, regressions = report.regressions): void {
+  const fmt = (r: ContractCheck) =>
+    r.status === "ok" ? "OK ✓" : `${r.status.toUpperCase()} ✗`;
+  for (const check of report.checks) {
+    console.log(`${check.name.padEnd(9)} ${check.path}`);
+    console.log(`  ${fmt(check)}  HTTP ${check.httpStatus}`);
+    if (check.missing.length) console.log(`  missing fields: ${check.missing.join(", ")}`);
+    const signals = Object.entries(check.signals);
+    if (signals.length) console.log(`  backend: ${signals.map(([k, v]) => `${k}=${v}`).join("  ")}`);
+    if (check.error) console.log(`  error: ${check.error}`);
+  }
+  if (regressions.length) {
+    console.log(`\nDRIFT vs last run (${regressions.length}):`);
+    for (const r of regressions) console.log(`  ${r.check}: ${r.field} no longer present`);
+  }
+}
 
 // Print clean, actionable error messages instead of raw stack traces.
 process.on("unhandledRejection", (err) => {
@@ -22,7 +59,7 @@ const program = new Command();
 program
   .name("apkpure")
   .description("APKPure CLI — search, get info, and download Android APKs")
-  .version("1.0.1");
+  .version("1.0.2");
 
 program
   .command("search")
@@ -547,6 +584,82 @@ program
         "  Only affects `-m web` and the website fallback. Default `search`/`info`/\n" +
         "  `versions`/`download` use the mobile API above and still work."
       );
+    }
+    console.log();
+
+    // 5. Protocol contract snapshot — flag field-level drift, not just outages.
+    process.stdout.write("Checking response contracts ... ");
+    try {
+      const mobile = new MobileClient({ mode: "android", proxy });
+      const report = await probeContracts(mobile, PKG_VERSION);
+      const drifted = report.checks.filter((c) => c.status !== "ok");
+      if (!drifted.length) {
+        console.log("OK ✓  (all core routes still return the fields the SDK expects)");
+      } else {
+        console.log(`DRIFT ✗  (${drifted.length}/${report.checks.length} routes)`);
+        for (const c of drifted) {
+          console.log(`  ${c.name}: ${c.status} (HTTP ${c.httpStatus})` +
+            (c.missing.length ? `  missing ${c.missing.join(", ")}` : ""));
+        }
+        console.log("  Run `apkpure contracts` for details. If the API renamed a field,");
+        console.log("  the parsers in src/core/apkpure.ts need updating.");
+      }
+    } catch (err) {
+      console.log("UNKNOWN ✗");
+      console.log(`  ${err instanceof Error ? err.message : String(err)}`);
+    }
+  });
+
+program
+  .command("contracts")
+  .description("Probe the mobile API response contracts and report field drift")
+  .option("-p, --proxy <proxy>", "HTTP proxy URL (auto-detected if not specified)")
+  .option("--record", "Save this snapshot and diff it against the previous one")
+  .option("-j, --json", "Output the report as JSON")
+  .action(async (opts: { proxy?: string; record?: boolean; json?: boolean }) => {
+    const proxy = opts.proxy ?? "";
+    let regressions = [];
+    try {
+      const mobile = new MobileClient({ mode: "android", proxy });
+      const report = await probeContracts(mobile, PKG_VERSION);
+      const observed = peekPendingDrift();
+      if (observed.length) {
+        // Fold in drift the normal commands hit during this session (e.g. a
+        // version list that parsed to zero rows) so `contracts` reflects both
+        // the active probe and real traffic.
+        report.checks.push({
+          name: "runtime",
+          path: "(observed while running commands)",
+          httpStatus: 200,
+          status: "drift",
+          missing: observed.map((d) => d.field),
+          signals: {},
+        });
+      }
+      const previous = readLastReport();
+      regressions = diffReports(previous, report, new Map());
+      report.regressions = regressions;
+      if (opts.record) writeLastReport(report);
+
+      if (opts.json) {
+        console.log(JSON.stringify(report, null, 2));
+        return;
+      }
+      printContractReport(report, regressions);
+      console.log();
+      if (!report.ok) {
+        console.log("Contract drift detected — a parser likely needs updating.\n" +
+          "See src/core/apkpure.ts field mapping and src/core/contracts.ts required paths.");
+        process.exitCode = 1;
+      } else {
+        console.log("All core routes match the expected contract.");
+      }
+      if (opts.record) console.log(`Snapshot saved to ${reportPath()}`);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (opts.json) console.log(JSON.stringify({ error: message }));
+      else console.log(`Probe failed: ${message}`);
+      process.exitCode = 1;
     }
   });
 

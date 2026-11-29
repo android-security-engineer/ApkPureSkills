@@ -56,7 +56,7 @@ The route inventory was extracted from the installed APK’s decompiled
 `ClientChannel4`, `ServerProtoBufV33`, `UrlParamV3`, and request-builder call
 sites, then locked by the route-coverage tests. Current local verification is:
 
-- 239 unit tests pass (live end-to-end: search / info / versions / download /
+- 251 unit tests pass (live end-to-end: search / info / versions / download /
   all 24 workflows, including a downloaded XAPK verified by SHA256).
 - TypeScript/tsup build passes and emits the public route tables and methods.
 - Cloud phones running Android 13 with APKPure `3.20.7901` supplied the request
@@ -68,3 +68,41 @@ sites, then locked by the route-coverage tests. Current local verification is:
 
 This document describes the verified APK surface, not a claim that every
 server-side endpoint is public or permanent.
+
+## Detecting protocol drift
+
+Because every response shape above is an **undocumented** contract, the SDK
+checks the live responses against the exact fields its parsers consume. Three
+layers, cheapest first:
+
+1. **`apkpure doctor`** — one summary line after the usual checks:
+   `Checking response contracts ... OK ✓` or `DRIFT ✗ (N/4 routes)`. Any
+   `doctor` run is a lightweight canary.
+2. **`apkpure contracts`** — a per-route report: HTTP status, fields the parser
+   required but did not find, and the backend's protocol signals
+   (`server`, `trpc-ret`, `trpc-error-msg`, `ual-trace-id`, `cf-ray`,
+   `projecta-ipcountry`). `--json` emits the whole report; a non-OK contract
+   exits 1, so CI/cron can treat it as a failed health check.
+3. **`apkpure contracts --record`** — saves a snapshot to
+   `~/.apkpure/contract-report.json`; the next run diffs against it and lists
+   fields that used to be present and are now gone (`DRIFT vs last run`).
+
+Runtime telemetry: the SDK's own parsers call `recordDrift()` whenever a
+required field is missing mid-command (an app with no version, a version list
+that parses to zero rows, an empty search for a non-empty query). The next
+`contracts` run folds those observations into a `runtime` check, so silent
+degradation from real traffic is visible without a dedicated probe.
+
+When a report shows `drift`/`error`:
+
+| Signal | Likely cause | Fix |
+| --- | --- | --- |
+| `HTTP 555` on `get_app_detail` | Nano/Proto body rejected again | switch `getDetail()` back to the JSON call (it already is the default) |
+| `missing app_detail.<field>` | field renamed/removed | update the mapping in `src/core/apkpure.ts` |
+| `missing data.data.0.data` on search | search feed reshaped | update `search()` traversal / `types/api.ts` |
+| `trpc-ret` / `trpc-error-msg` present on an error | backend rejects request shape (headers/signature) | check `src/utils/headers.ts` signing |
+| `projecta-ipcountry` shifts unexpectedly | CORS/geo gating | verify the proxy / `X-Country` |
+
+Keep the required-path lists in `src/core/contracts.ts` in lockstep with the
+parsers: they are the contract, and a wrong list either hides real drift or
+cries wolf.

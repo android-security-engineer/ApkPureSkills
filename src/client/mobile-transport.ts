@@ -53,11 +53,27 @@ proxy = os.environ.get("APK_PROXY")
 if proxy:
     c.setopt(CurlOpt.PROXY, proxy.encode())
 buf = io.BytesIO()
+res_headers = {}
+def on_header(line):
+    try:
+        text = (line if isinstance(line, bytes) else str(line).encode()).decode("utf-8", "ignore").strip()
+    except Exception:
+        return 0
+    if ":" in text:
+        k, v = text.split(":", 1)
+        k = k.strip().lower()
+        if k and k not in res_headers:
+            res_headers[k] = v.strip()
+    return 0
+try:
+    c.setopt(CurlOpt.HEADERFUNCTION, on_header)
+except Exception:
+    pass
 c.setopt(CurlOpt.WRITEFUNCTION, buf.write)
 c.perform()
 with open(out_file, "wb") as f:
     f.write(buf.getvalue())
-print(json.dumps({"status": int(c.getinfo(CurlInfo.RESPONSE_CODE))}))
+print(json.dumps({"status": int(c.getinfo(CurlInfo.RESPONSE_CODE)), "headers": res_headers}))
 `;
 
 function resolveEntries(host: string, ips: string[]): string[] {
@@ -117,8 +133,15 @@ async function mobileRequestOnce(
       timeout: (options.timeout ?? 30000) + 5000,
       maxBuffer: 1024 * 1024,
     });
-    const meta = JSON.parse(stdout.trim()) as { status: number };
-    return { status: meta.status, headers: {}, body: readFileSync(output) };
+    const meta = JSON.parse(stdout.trim()) as {
+      status: number;
+      headers?: Record<string, string>;
+    };
+    return {
+      status: meta.status,
+      headers: meta.headers ?? {},
+      body: readFileSync(output),
+    };
   } catch (err) {
     const e = err as { stderr?: string | Buffer; message?: string };
     const detail = e.stderr?.toString().trim().split(/\r?\n/).pop() || e.message || "unknown error";

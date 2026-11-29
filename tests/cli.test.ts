@@ -86,6 +86,19 @@ describe("CLI entry point", () => {
     expect(exitCode).toBe(0);
   });
 
+  test("contracts --help lists record and json", async () => {
+    const { stdout, exitCode } = await runCli(["contracts", "--help"]);
+    expect(exitCode).toBe(0);
+    expect(stdout).toContain("--record");
+    expect(stdout).toContain("--json");
+  });
+
+  test("doctor --help still available", async () => {
+    const { stdout, exitCode } = await runCli(["doctor", "--help"]);
+    expect(exitCode).toBe(0);
+    expect(stdout).toContain("--proxy");
+  });
+
   test("unknown workflow exits non-zero", async () => {
     const { stderr, exitCode } = await runCli([
       "workflow",

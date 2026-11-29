@@ -32395,11 +32395,27 @@ proxy = os.environ.get("APK_PROXY")
 if proxy:
     c.setopt(CurlOpt.PROXY, proxy.encode())
 buf = io.BytesIO()
+res_headers = {}
+def on_header(line):
+    try:
+        text = (line if isinstance(line, bytes) else str(line).encode()).decode("utf-8", "ignore").strip()
+    except Exception:
+        return 0
+    if ":" in text:
+        k, v = text.split(":", 1)
+        k = k.strip().lower()
+        if k and k not in res_headers:
+            res_headers[k] = v.strip()
+    return 0
+try:
+    c.setopt(CurlOpt.HEADERFUNCTION, on_header)
+except Exception:
+    pass
 c.setopt(CurlOpt.WRITEFUNCTION, buf.write)
 c.perform()
 with open(out_file, "wb") as f:
     f.write(buf.getvalue())
-print(json.dumps({"status": int(c.getinfo(CurlInfo.RESPONSE_CODE))}))
+print(json.dumps({"status": int(c.getinfo(CurlInfo.RESPONSE_CODE)), "headers": res_headers}))
 `;
 function resolveEntries(host, ips) {
   return ips.map((ip) => `${host}:443:${ip}`);
@@ -32441,7 +32457,11 @@ async function mobileRequestOnce(url, options = {}) {
       maxBuffer: 1024 * 1024
     });
     const meta = JSON.parse(stdout.trim());
-    return { status: meta.status, headers: {}, body: (0, import_node_fs2.readFileSync)(output) };
+    return {
+      status: meta.status,
+      headers: meta.headers ?? {},
+      body: (0, import_node_fs2.readFileSync)(output)
+    };
   } catch (err) {
     const e = err;
     const detail = e.stderr?.toString().trim().split(/\r?\n/).pop() || e.message || "unknown error";
@@ -33039,6 +33059,9 @@ var MobileClient = class {
   timeout;
   proxy;
   locale;
+  /** Status/headers of the most recent transport response, for contract probes. */
+  lastResponseStatus;
+  lastResponseHeaders;
   constructor(config) {
     this.headers = makeMobileHeaders();
     this.timeout = config?.timeout ?? DEFAULT_CONFIG.timeout;
@@ -33100,6 +33123,8 @@ var MobileClient = class {
       proxy: this.proxy,
       resolve: resolve2
     });
+    this.lastResponseStatus = response.status;
+    this.lastResponseHeaders = response.headers;
     if (response.status < 200 || response.status >= 300) {
       const detail = response.body.toString("utf8").slice(0, 500);
       throw new Error(`Mobile API returned HTTP ${response.status}${detail ? `: ${detail}` : ""}`);
@@ -48906,14 +48931,20 @@ async function downloadFile(url, destPath, options) {
     let downloaded = 0;
     if (resp.body) {
       for await (const chunk of resp.body) {
-        stream.write(chunk);
+        if (!stream.write(chunk)) {
+          await new Promise((resolve2) => stream.once("drain", () => resolve2()));
+        }
         downloaded += chunk.length;
         if (options?.onProgress && total > 0) {
           options.onProgress(downloaded, total);
         }
       }
     }
-    stream.end();
+    await new Promise((resolve2, reject) => {
+      stream.once("finish", () => resolve2());
+      stream.once("error", reject);
+      stream.end();
+    });
     return downloaded;
   } finally {
     clearTimeout(timeout);
@@ -49471,22 +49502,43 @@ var import_node_fs5 = require("fs");
 var import_node_path5 = require("path");
 var ANDROID_UA = "Dalvik/2.1.0 (Linux; U; Android 14; SM-G955F Build/AP2A.240805.005)";
 async function fetchApkFile(url, tmpPath, proxy, onProgress) {
-  try {
-    await downloadFile(url, tmpPath, {
-      headers: { "User-Agent": ANDROID_UA, Accept: "*/*" },
-      proxy,
-      onProgress
-    });
-  } catch {
-    if ((0, import_node_fs5.existsSync)(tmpPath)) try {
-      (0, import_node_fs5.unlinkSync)(tmpPath);
-    } catch {
+  const clean = () => {
+    if ((0, import_node_fs5.existsSync)(tmpPath)) {
+      try {
+        (0, import_node_fs5.unlinkSync)(tmpPath);
+      } catch {
+      }
     }
+  };
+  let lastError;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await downloadFile(url, tmpPath, {
+        headers: { "User-Agent": ANDROID_UA, Accept: "*/*" },
+        proxy,
+        onProgress
+      });
+      return;
+    } catch (err) {
+      lastError = err;
+      clean();
+      if (attempt === 0) await new Promise((r) => setTimeout(r, 800));
+    }
+  }
+  try {
     await webDownload(url, tmpPath, {
       headers: { "User-Agent": ANDROID_UA, Accept: "*/*" },
       proxy,
       onProgress
     });
+    return;
+  } catch (err) {
+    clean();
+    const reason = err instanceof Error ? err.message : String(err);
+    const prior = lastError instanceof Error ? lastError.message : "";
+    throw new Error(
+      prior && prior !== reason ? `${reason} (direct attempt: ${prior})` : reason
+    );
   }
 }
 async function downloadApk(url, packageName, version, fileType, options, proxy = "") {
@@ -49660,6 +49712,211 @@ async function detectProxy() {
   return null;
 }
 
+// src/core/contracts.ts
+var import_node_fs7 = require("fs");
+var import_node_os6 = require("os");
+var import_node_path7 = require("path");
+var REPORT_DIR = (0, import_node_path7.join)((0, import_node_os6.homedir)(), ".apkpure");
+var REPORT_PATH = (0, import_node_path7.join)(REPORT_DIR, "contract-report.json");
+function asRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value : null;
+}
+function findInArray(items, key) {
+  for (const item of items) {
+    const rec = asRecord(item);
+    if (!rec) continue;
+    if (key in rec) return rec[key];
+    for (const child of Object.values(rec)) {
+      if (Array.isArray(child)) {
+        const hit = findInArray(child, key);
+        if (hit !== void 0) return hit;
+      }
+    }
+  }
+  return void 0;
+}
+function hasPath(root2, dotted) {
+  let cur = root2;
+  for (const key of dotted.split(".")) {
+    if (Array.isArray(cur)) {
+      if (/^\d+$/.test(key)) {
+        const idx = Number(key);
+        if (idx >= cur.length) return false;
+        cur = cur[idx];
+        continue;
+      }
+      if (cur.length === 0) return false;
+      const found = findInArray(cur, key);
+      if (found === void 0) return false;
+      cur = found;
+      continue;
+    }
+    const rec = asRecord(cur);
+    if (!rec || !(key in rec)) return false;
+    cur = rec[key];
+  }
+  return true;
+}
+function pickSignals(headers) {
+  const wanted = [
+    "server",
+    "trpc-ret",
+    "trpc-func-ret",
+    "trpc-error-msg",
+    "ual-trace-id",
+    "cf-ray",
+    "content-type",
+    "projecta-ipcountry"
+  ];
+  const out = {};
+  for (const key of wanted) {
+    const value = headers[key];
+    if (value) out[key] = value.slice(0, 120);
+  }
+  return out;
+}
+function evaluateContract(input) {
+  const { name, path, httpStatus, headers, body, required } = input;
+  const record = asRecord(body);
+  const missing = required.filter((dotted) => !hasPath(record, dotted));
+  const nonEmpty = record !== null && Object.keys(record).length > 0;
+  let status;
+  if (httpStatus < 200 || httpStatus >= 300) status = "error";
+  else if (!nonEmpty) status = "missing";
+  else if (missing.length) status = "drift";
+  else status = "ok";
+  const bodyText = JSON.stringify(body ?? null);
+  const errorText = status === "error" || status === "missing" ? bodyText.length > 300 ? bodyText.slice(0, 300) + "\u2026" : bodyText : void 0;
+  return {
+    name,
+    path,
+    httpStatus,
+    status,
+    missing,
+    signals: pickSignals(headers),
+    ...errorText !== void 0 ? { error: errorText } : {}
+  };
+}
+var pendingDrift = /* @__PURE__ */ new Map();
+function recordDrift(check, path, ...fields) {
+  const entry = pendingDrift.get(check) ?? { path, fields: /* @__PURE__ */ new Set() };
+  for (const field of fields) if (field) entry.fields.add(field);
+  pendingDrift.set(check, entry);
+}
+function peekPendingDrift() {
+  const out = [];
+  for (const [check, entry] of pendingDrift) {
+    for (const field of entry.fields) out.push({ check, path: entry.path, field });
+  }
+  return out;
+}
+function writeLastReport(report) {
+  (0, import_node_fs7.mkdirSync)(REPORT_DIR, { recursive: true });
+  (0, import_node_fs7.writeFileSync)(REPORT_PATH, JSON.stringify(report, null, 2), "utf8");
+  return REPORT_PATH;
+}
+function readLastReport() {
+  try {
+    if (!(0, import_node_fs7.existsSync)(REPORT_PATH)) return null;
+    return JSON.parse((0, import_node_fs7.readFileSync)(REPORT_PATH, "utf8"));
+  } catch {
+    return null;
+  }
+}
+function reportPath() {
+  return REPORT_PATH;
+}
+function diffReports(previous, current, requiredByCheck) {
+  if (!previous) return [];
+  const prev2 = new Map(previous.checks.map((c) => [c.name, c]));
+  const regressions = [];
+  for (const check of current.checks) {
+    const before2 = prev2.get(check.name);
+    if (!before2) continue;
+    if (before2.status === "ok" && check.status !== "ok") {
+      const required = requiredByCheck.get(check.name) ?? check.missing;
+      const fields = check.missing.length ? check.missing : required;
+      for (const field of fields) {
+        if (!regressions.some((r) => r.check === check.name && r.field === field)) {
+          regressions.push({ check: check.name, path: check.path, field });
+        }
+      }
+    }
+    for (const field of check.missing) {
+      if (!before2.missing.includes(field) && !regressions.some((r) => r.check === check.name && r.field === field)) {
+        regressions.push({ check: check.name, path: check.path, field });
+      }
+    }
+  }
+  return regressions;
+}
+async function probeContracts(mobile, version) {
+  const checks = [];
+  const requiredByCheck = /* @__PURE__ */ new Map();
+  const probe = async (name, path, required, run) => {
+    requiredByCheck.set(name, required);
+    let headers = {};
+    let httpStatus = 200;
+    try {
+      mobile.lastResponseHeaders = void 0;
+      mobile.lastResponseStatus = void 0;
+      const body = await run();
+      headers = mobile.lastResponseHeaders ?? {};
+      httpStatus = mobile.lastResponseStatus ?? 200;
+      checks.push(
+        evaluateContract({ name, path, httpStatus, headers, body, required })
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const match = message.match(/HTTP (\d{3})/);
+      const capturedHeaders = mobile.lastResponseHeaders ?? {};
+      checks.push(
+        evaluateContract({
+          name,
+          path,
+          httpStatus: match ? Number(match[1]) : 0,
+          headers: capturedHeaders,
+          body: void 0,
+          required
+        })
+      );
+      const last2 = checks[checks.length - 1];
+      last2.error = message.slice(0, 300);
+    }
+  };
+  await probe(
+    "search",
+    "GET /v3/search_query_new",
+    ["data.data", "data.data.0.data"],
+    () => mobile.search("whatsapp")
+  );
+  await probe(
+    "info",
+    "GET /v3/get_app_detail",
+    ["app_detail", "app_detail.package_name", "app_detail.version_name", "app_detail.asset.url"],
+    () => mobile.getDetail("com.whatsapp")
+  );
+  await probe(
+    "versions",
+    "GET /v3/get_app_his_version",
+    ["version_list"],
+    () => mobile.getVersionHistory("com.whatsapp")
+  );
+  await probe(
+    "trending",
+    "GET /v3/get_top",
+    ["data", "data.0.data"],
+    () => mobile.getTrending(1, 10)
+  );
+  return {
+    generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+    version,
+    checks,
+    regressions: [],
+    ok: checks.every((c) => c.status === "ok")
+  };
+}
+
 // src/core/apkpure.ts
 function normalizeMode(mode) {
   if (mode === "api") return "android";
@@ -49671,6 +49928,19 @@ function useWeb(config) {
 }
 function useFallback(config) {
   return config.mode === "auto";
+}
+function extractPackageFromOpenConfig(openConfig) {
+  const record = asRecord2(openConfig);
+  if (!record) return void 0;
+  const url = typeof record.url === "string" ? record.url : "";
+  if (!url) return void 0;
+  try {
+    const parsed = new URL(url, "https://apkpure.com");
+    const pkg = parsed.searchParams.get("package_name");
+    return pkg?.trim() || void 0;
+  } catch {
+    return void 0;
+  }
 }
 function versionType(value) {
   const normalized = value?.toLowerCase();
@@ -49744,7 +50014,7 @@ function mapMobileVersions(entries) {
     ...release.variants.length > 1 ? { variants: release.variants } : {}
   }));
 }
-function asRecord(value) {
+function asRecord2(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value : null;
 }
 function firstString(record, ...keys) {
@@ -49759,21 +50029,21 @@ function collectTrendingApps(value, apps, seen) {
     for (const item of value) collectTrendingApps(item, apps, seen);
     return;
   }
-  const record = asRecord(value);
+  const record = asRecord2(value);
   if (!record) return;
-  const nestedInfo = asRecord(record.app_info) ?? asRecord(record.appInfo);
+  const nestedInfo = asRecord2(record.app_info) ?? asRecord2(record.appInfo);
   const info = nestedInfo ?? record;
   const packageName = firstString(info, "package_name", "packageName", "pkg_name", "pkgName");
   if (packageName && !seen.has(packageName)) {
     seen.add(packageName);
     const title = firstString(info, "title", "name", "app_name", "appName") || packageName;
-    const iconUrl = firstString(info, "icon_url", "iconUrl", "icon") || firstString(asRecord(asRecord(info.icon)?.thumbnail) ?? {}, "url") || firstString(asRecord(asRecord(info.icon)?.original) ?? {}, "url");
+    const iconUrl = firstString(info, "icon_url", "iconUrl", "icon") || firstString(asRecord2(asRecord2(info.icon)?.thumbnail) ?? {}, "url") || firstString(asRecord2(asRecord2(info.icon)?.original) ?? {}, "url");
     const detail = firstString(
       info,
       "detail_url",
       "detailUrl",
       "url"
-    ) || firstString(asRecord(record.open_config) ?? {}, "url");
+    ) || firstString(asRecord2(record.open_config) ?? {}, "url");
     apps.push({
       title,
       iconUrl,
@@ -49784,6 +50054,9 @@ function collectTrendingApps(value, apps, seen) {
     if (key === "app_info" || key === "appInfo") continue;
     collectTrendingApps(child, apps, seen);
   }
+}
+function normalizePackageName(packageName) {
+  return packageName.replace(/\s+/g, "").trim();
 }
 var ApkPure = class {
   config;
@@ -49811,6 +50084,8 @@ var ApkPure = class {
     await this._initPromise;
   }
   async search(query, page = 1) {
+    query = query.trim();
+    if (!query) return { apps: [], page };
     await this.ensureReady();
     if (useWeb(this.config)) {
       return this.scraper.search(query);
@@ -49819,10 +50094,16 @@ var ApkPure = class {
       const resp = await this.mobile.search(query, page);
       const apps = [];
       const seen = /* @__PURE__ */ new Set();
+      const missing = [];
       for (const block of resp.data?.data ?? []) {
         for (const item of block.data ?? []) {
           const info = item.app_info;
-          if (!info?.package_name || seen.has(info.package_name)) continue;
+          if (!info) {
+            const candidate = extractPackageFromOpenConfig(item.open_config);
+            if (candidate) missing.push({ packageName: candidate, openUrl: item.open_config?.url });
+            continue;
+          }
+          if (!info.package_name || seen.has(info.package_name)) continue;
           seen.add(info.package_name);
           apps.push({
             packageName: info.package_name,
@@ -49836,6 +50117,34 @@ var ApkPure = class {
           });
         }
       }
+      const candidates = missing.filter((m) => !seen.has(m.packageName)).slice(0, 8);
+      if (candidates.length) {
+        const details = await Promise.all(
+          candidates.map(async ({ packageName }) => {
+            try {
+              const detail = await this.mobile.getDetail(packageName);
+              return detail.app_detail ? {
+                packageName: detail.app_detail.package_name || packageName,
+                name: detail.app_detail.title || packageName,
+                version: detail.app_detail.version_name ?? "",
+                iconUrl: detail.app_detail.icon_url,
+                description: detail.app_detail.description_short,
+                developer: detail.app_detail.developer,
+                category: detail.app_detail.category ?? detail.app_detail.category_name,
+                rating: detail.app_detail.review_stars === void 0 ? void 0 : String(detail.app_detail.review_stars)
+              } : null;
+            } catch {
+              return null;
+            }
+          })
+        );
+        for (const app of details) {
+          if (!app || seen.has(app.packageName)) continue;
+          seen.add(app.packageName);
+          apps.push(app);
+        }
+      }
+      if (!apps.length) recordDrift("search", "GET /v3/search_query_new", "data.data.0.data");
       return { apps, page };
     } catch (err) {
       if (useFallback(this.config)) {
@@ -49845,6 +50154,8 @@ var ApkPure = class {
     }
   }
   async getInfo(packageName) {
+    packageName = normalizePackageName(packageName);
+    if (!packageName) return null;
     await this.ensureReady();
     if (useWeb(this.config)) {
       return this.scraper.getInfo(packageName);
@@ -49852,7 +50163,15 @@ var ApkPure = class {
     try {
       const resp = await this.mobile.getDetail(packageName);
       const d = resp.app_detail;
-      if (!d) return null;
+      if (!d) {
+        recordDrift("info", "GET /v3/get_app_detail", "app_detail");
+        return null;
+      }
+      const gaps = [];
+      if (!d.version_name) gaps.push("app_detail.version_name");
+      if (!d.asset?.url) gaps.push("app_detail.asset.url");
+      if (!d.title) gaps.push("app_detail.title");
+      if (gaps.length) recordDrift("info", "GET /v3/get_app_detail", ...gaps);
       const rating = d.review_stars ?? d.comment_score_stars ?? d.rating;
       return {
         packageName: d.package_name,
@@ -49879,13 +50198,27 @@ var ApkPure = class {
     }
   }
   async getVersions(packageName) {
+    packageName = normalizePackageName(packageName);
+    if (!packageName) return [];
     await this.ensureReady();
     if (useWeb(this.config)) {
       return this.scraper.getVersions(packageName);
     }
     try {
       const response = await this.mobile.getVersionHistory(packageName);
-      return mapMobileVersions(response.version_list ?? []);
+      if (!Array.isArray(response.version_list)) {
+        recordDrift("versions", "GET /v3/get_app_his_version", "version_list");
+        return [];
+      }
+      const versions = mapMobileVersions(response.version_list);
+      if (response.version_list.length && !versions.length) {
+        recordDrift(
+          "versions",
+          "GET /v3/get_app_his_version",
+          "version_list.asset.url"
+        );
+      }
+      return versions;
     } catch (err) {
       if (useFallback(this.config)) {
         return this.scraper.getVersions(packageName);
@@ -49894,6 +50227,8 @@ var ApkPure = class {
     }
   }
   async download(packageName, options) {
+    packageName = normalizePackageName(packageName);
+    if (!packageName) throw new Error("package name is empty");
     await this.ensureReady();
     const detail = await this.getInfo(packageName);
     if (!detail?.downloadUrl) {
@@ -49931,6 +50266,7 @@ var ApkPure = class {
       const apps = [];
       collectTrendingApps(response, apps, /* @__PURE__ */ new Set());
       if (apps.length > 0) return apps;
+      recordDrift("trending", "GET /v3/get_top", "data.0.data");
     } catch {
     }
     if (useFallback(this.config)) {
@@ -50626,8 +50962,8 @@ function listWorkflows() {
 }
 
 // src/cli.ts
-var import_node_fs7 = require("fs");
-var import_node_path7 = require("path");
+var import_node_fs8 = require("fs");
+var import_node_path8 = require("path");
 
 // src/server.ts
 var import_node_http = require("http");
@@ -51459,13 +51795,38 @@ connect();
 </html>`;
 
 // src/cli.ts
+var import_node_module = require("module");
+var import_meta = {};
+var PKG_VERSION = (() => {
+  try {
+    return (0, import_node_module.createRequire)(import_meta.url)("../package.json").version;
+  } catch {
+    return "0.0.0";
+  }
+})();
+function printContractReport(report, regressions = report.regressions) {
+  const fmt = (r) => r.status === "ok" ? "OK \u2713" : `${r.status.toUpperCase()} \u2717`;
+  for (const check of report.checks) {
+    console.log(`${check.name.padEnd(9)} ${check.path}`);
+    console.log(`  ${fmt(check)}  HTTP ${check.httpStatus}`);
+    if (check.missing.length) console.log(`  missing fields: ${check.missing.join(", ")}`);
+    const signals = Object.entries(check.signals);
+    if (signals.length) console.log(`  backend: ${signals.map(([k, v]) => `${k}=${v}`).join("  ")}`);
+    if (check.error) console.log(`  error: ${check.error}`);
+  }
+  if (regressions.length) {
+    console.log(`
+DRIFT vs last run (${regressions.length}):`);
+    for (const r of regressions) console.log(`  ${r.check}: ${r.field} no longer present`);
+  }
+}
 process.on("unhandledRejection", (err) => {
   const msg = err instanceof Error ? err.message : String(err);
   console.error(`Error: ${msg}`);
   process.exit(1);
 });
 var program2 = new Command();
-program2.name("apkpure").description("APKPure CLI \u2014 search, get info, and download Android APKs").version("1.0.1");
+program2.name("apkpure").description("APKPure CLI \u2014 search, get info, and download Android APKs").version("1.0.2");
 program2.command("search").description("Search for apps on APKPure").argument("<query>", "Search query").option("-m, --mode <mode>", "API mode: android|web|auto (default: android)", "android").option("-p, --proxy <proxy>", "HTTP proxy URL (auto-detected if not specified)").option("--page <num>", "Page number (default: 1)", "1").option("-j, --json", "Output raw JSON instead of table").action(async (query, opts) => {
   const client = new ApkPure({ mode: opts.mode, proxy: opts.proxy });
   const page = parseInt(opts.page ?? "1", 10);
@@ -51520,7 +51881,7 @@ program2.command("info").description("Get detailed info for an app").argument("<
 });
 program2.command("download").description("Download an APK/XAPK file").argument("<package>", "Android package name").option("-o, --output <dir>", "Output directory", DEFAULT_DOWNLOAD_DIR).option("-v, --version <version>", "Specific version to download").option("-m, --mode <mode>", "API mode: android|web|auto (default: android)", "android").option("-p, --proxy <proxy>", "HTTP proxy URL (auto-detected if not specified)").option("-j, --json", "Output raw JSON instead of progress info").action(
   async (pkg, opts) => {
-    (0, import_node_fs7.mkdirSync)(opts.output, { recursive: true });
+    (0, import_node_fs8.mkdirSync)(opts.output, { recursive: true });
     const sdk = new ApkPure({ mode: opts.mode, proxy: opts.proxy });
     if (!opts.json) {
       const detail = await sdk.getInfo(pkg);
@@ -51535,11 +51896,11 @@ program2.command("download").description("Download an APK/XAPK file").argument("
       } else {
         console.log(`Version:     ${detail.version} (latest)`);
       }
-      console.log(`Output:      ${(0, import_node_path7.resolve)(opts.output)}`);
+      console.log(`Output:      ${(0, import_node_path8.resolve)(opts.output)}`);
       console.log();
     }
     const result = await sdk.download(pkg, {
-      outputDir: (0, import_node_path7.resolve)(opts.output),
+      outputDir: (0, import_node_path8.resolve)(opts.output),
       version: opts.version,
       onProgress: opts.json ? void 0 : (downloaded, total) => {
         const pct = (downloaded / total * 100).toFixed(1);
@@ -51613,7 +51974,7 @@ program2.command("workflow").description("Run a built-in workflow (composable hi
   const result = await runWorkflow(name, params, {
     mode: opts.mode,
     proxy: opts.proxy,
-    outputDir: (0, import_node_path7.resolve)(opts.output)
+    outputDir: (0, import_node_path8.resolve)(opts.output)
   });
   if (opts.json) {
     console.log(JSON.stringify(result, null, 2));
@@ -51885,6 +52246,67 @@ program2.command("doctor").description("Diagnose anti-scraping setup: TLS-impers
     console.log(
       "  Only affects `-m web` and the website fallback. Default `search`/`info`/\n  `versions`/`download` use the mobile API above and still work."
     );
+  }
+  console.log();
+  process.stdout.write("Checking response contracts ... ");
+  try {
+    const mobile = new MobileClient({ mode: "android", proxy });
+    const report = await probeContracts(mobile, PKG_VERSION);
+    const drifted = report.checks.filter((c) => c.status !== "ok");
+    if (!drifted.length) {
+      console.log("OK \u2713  (all core routes still return the fields the SDK expects)");
+    } else {
+      console.log(`DRIFT \u2717  (${drifted.length}/${report.checks.length} routes)`);
+      for (const c of drifted) {
+        console.log(`  ${c.name}: ${c.status} (HTTP ${c.httpStatus})` + (c.missing.length ? `  missing ${c.missing.join(", ")}` : ""));
+      }
+      console.log("  Run `apkpure contracts` for details. If the API renamed a field,");
+      console.log("  the parsers in src/core/apkpure.ts need updating.");
+    }
+  } catch (err) {
+    console.log("UNKNOWN \u2717");
+    console.log(`  ${err instanceof Error ? err.message : String(err)}`);
+  }
+});
+program2.command("contracts").description("Probe the mobile API response contracts and report field drift").option("-p, --proxy <proxy>", "HTTP proxy URL (auto-detected if not specified)").option("--record", "Save this snapshot and diff it against the previous one").option("-j, --json", "Output the report as JSON").action(async (opts) => {
+  const proxy = opts.proxy ?? "";
+  let regressions = [];
+  try {
+    const mobile = new MobileClient({ mode: "android", proxy });
+    const report = await probeContracts(mobile, PKG_VERSION);
+    const observed = peekPendingDrift();
+    if (observed.length) {
+      report.checks.push({
+        name: "runtime",
+        path: "(observed while running commands)",
+        httpStatus: 200,
+        status: "drift",
+        missing: observed.map((d) => d.field),
+        signals: {}
+      });
+    }
+    const previous = readLastReport();
+    regressions = diffReports(previous, report, /* @__PURE__ */ new Map());
+    report.regressions = regressions;
+    if (opts.record) writeLastReport(report);
+    if (opts.json) {
+      console.log(JSON.stringify(report, null, 2));
+      return;
+    }
+    printContractReport(report, regressions);
+    console.log();
+    if (!report.ok) {
+      console.log("Contract drift detected \u2014 a parser likely needs updating.\nSee src/core/apkpure.ts field mapping and src/core/contracts.ts required paths.");
+      process.exitCode = 1;
+    } else {
+      console.log("All core routes match the expected contract.");
+    }
+    if (opts.record) console.log(`Snapshot saved to ${reportPath()}`);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (opts.json) console.log(JSON.stringify({ error: message }));
+    else console.log(`Probe failed: ${message}`);
+    process.exitCode = 1;
   }
 });
 program2.command("workflows").description("List available workflows").action(() => {

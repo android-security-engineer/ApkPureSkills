@@ -23,6 +23,22 @@ export type {
   MobileTrackingParams,
 } from "./client/mobile-client.js";
 export { handleSkillRequest } from "./skill-handler.js";
+export {
+  evaluateContract,
+  probeContracts,
+  recordDrift,
+  peekPendingDrift,
+  takePendingDrift,
+  diffReports,
+  readLastReport,
+  writeLastReport,
+} from "./core/contracts.js";
+export type {
+  ContractCheck,
+  ContractReport,
+  ContractStatus,
+  DriftEntry,
+} from "./core/contracts.js";
 export { runWorkflow, listWorkflows } from "./workflows.js";
 export type {
   AppInfo,

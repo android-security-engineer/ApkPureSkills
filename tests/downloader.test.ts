@@ -262,9 +262,12 @@ describe("downloadApk", () => {
     expect(options.headers["Accept"]).toBe("*/*");
   });
 
-  test("falls back to webDownload when plain downloadFile fails", async () => {
+  test("retries direct download once, then falls back to webDownload", async () => {
+    // A transient failure is retried before the impersonation fallback is used,
+    // so a flaky direct attempt does not immediately pay the backend cost.
     mockedDownloadFile.mockRejectedValueOnce(new Error("connection refused"));
-    mockedExistsSync.mockReturnValueOnce(false);
+    mockedDownloadFile.mockRejectedValueOnce(new Error("connection refused"));
+    mockedExistsSync.mockReturnValue(false);
 
     await downloadApk(
       "https://d.apkpure.com/b/APK/com.test.app?versionCode=100",
@@ -274,16 +277,17 @@ describe("downloadApk", () => {
       defaultOptions
     );
 
-    expect(mockedDownloadFile).toHaveBeenCalledTimes(1);
+    expect(mockedDownloadFile).toHaveBeenCalledTimes(2);
     expect(mockedWebDownload).toHaveBeenCalledTimes(1);
     const [url, , opts] = mockedWebDownload.mock.calls[0] as [string, string, any];
     expect(url).toBe("https://d.apkpure.com/b/APK/com.test.app?versionCode=100");
     expect(opts.headers["User-Agent"]).toContain("Dalvik/2.1.0");
   });
 
-  test("cleans up partial file before fallback when it exists", async () => {
+  test("cleans up partial file before every retry and fallback", async () => {
     mockedDownloadFile.mockRejectedValueOnce(new Error("network error"));
-    mockedExistsSync.mockReturnValueOnce(true);
+    mockedDownloadFile.mockRejectedValueOnce(new Error("network error"));
+    mockedExistsSync.mockReturnValue(true);
 
     await downloadApk(
       "https://d.apkpure.com/b/APK/com.test.app?versionCode=100",
@@ -293,6 +297,8 @@ describe("downloadApk", () => {
       defaultOptions
     );
 
+    // Cleaned after each failed direct attempt so a resumed .part can't mix
+    // bytes from two attempts.
     expect(vi.mocked(unlinkSync)).toHaveBeenCalledWith(
       "/tmp/apks/com.test.app-1.0.0.apk.part"
     );

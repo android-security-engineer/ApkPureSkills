@@ -2,7 +2,9 @@ export interface MobileSearchResponse {
   data: {
     data: Array<{
       data: Array<{
-        app_info: MobileAppInfo;
+        app_info?: MobileAppInfo;
+        /** Present on recommendation cards that omit `app_info`. */
+        open_config?: { url?: string; type?: string; [key: string]: unknown };
       }>;
     }>;
   };

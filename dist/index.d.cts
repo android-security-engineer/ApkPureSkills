@@ -136,7 +136,13 @@ interface MobileSearchResponse {
     data: {
         data: Array<{
             data: Array<{
-                app_info: MobileAppInfo;
+                app_info?: MobileAppInfo;
+                /** Present on recommendation cards that omit `app_info`. */
+                open_config?: {
+                    url?: string;
+                    type?: string;
+                    [key: string]: unknown;
+                };
             }>;
         }>;
     };
@@ -314,6 +320,9 @@ declare class MobileClient {
     private timeout;
     private proxy;
     private locale;
+    /** Status/headers of the most recent transport response, for contract probes. */
+    lastResponseStatus?: number;
+    lastResponseHeaders?: Record<string, string>;
     constructor(config?: Partial<SdkConfig>);
     private buildUrl;
     private resolveFor;
@@ -607,6 +616,72 @@ interface SkillCallbacks {
 }
 declare function handleSkillRequest(req: SkillRequest, callbacks?: SkillCallbacks): Promise<SkillResponse>;
 
+type ContractStatus = "ok" | "drift" | "missing" | "error";
+interface ContractCheck {
+    name: string;
+    path: string;
+    /** HTTP status of the live response (0 when the request itself failed). */
+    httpStatus: number;
+    status: ContractStatus;
+    /** Fields the SDK depends on that did not appear in the response. */
+    missing: string[];
+    /** Backend protocol signals (e.g. Trpc-Ret, Trpc-Error-Msg, Server). */
+    signals: Record<string, string>;
+    /** Truncated response body when the request failed or returned no data. */
+    error?: string;
+}
+interface DriftEntry {
+    check: string;
+    path: string;
+    field: string;
+}
+interface ContractReport {
+    /** ISO timestamp of when the probe ran. */
+    generatedAt: string;
+    /** SDK version at the time. */
+    version: string;
+    checks: ContractCheck[];
+    /** Fields that were present last run but missing now (only on --record runs). */
+    regressions: DriftEntry[];
+    ok: boolean;
+}
+interface ContractProbeInput {
+    name: string;
+    path: string;
+    httpStatus: number;
+    headers: Record<string, string>;
+    body: unknown;
+    /** Dotted paths the SDK needs; status is "drift" when any are absent. */
+    required: string[];
+}
+declare function evaluateContract(input: ContractProbeInput): ContractCheck;
+declare function recordDrift(check: string, path: string, ...fields: string[]): void;
+declare function takePendingDrift(): Array<{
+    check: string;
+    path: string;
+    field: string;
+}>;
+declare function peekPendingDrift(): Array<{
+    check: string;
+    path: string;
+    field: string;
+}>;
+declare function writeLastReport(report: ContractReport): string;
+declare function readLastReport(): ContractReport | null;
+/**
+ * Compare a fresh report against the previous one and return fields that use
+ * to be present and no longer are. Only comparing `ok` against `ok`/`drift`
+ * would miss a check that went from ok straight to error, so a check that is
+ * now error/missing is reported against every required field it declares.
+ */
+declare function diffReports(previous: ContractReport | null, current: ContractReport, requiredByCheck: Map<string, string[]>): DriftEntry[];
+/**
+ * Run each core probe against the live mobile host. Every probe isolates its
+ * own failure: one 555/timeout is recorded, not thrown, so a single degraded
+ * route still yields a full report.
+ */
+declare function probeContracts(mobile: MobileClient, version: string): Promise<ContractReport>;
+
 type StepContext = Record<string, unknown>;
 declare function runWorkflow(workflowName: string, params: StepContext, options?: {
     mode?: "android" | "web" | "auto" | "api" | "scraping";
@@ -615,4 +690,4 @@ declare function runWorkflow(workflowName: string, params: StepContext, options?
 }): Promise<WorkflowResult>;
 declare function listWorkflows(): WorkflowDefinition[];
 
-export { ApkPure, ApkPureServer, type AppDetail, type AppInfo, type AppVersion, type AppVersionVariant, type DownloadOptions, type DownloadResult, MOBILE_ACCOUNT_BASE, MOBILE_ACCOUNT_ROUTES, MOBILE_ANDROID_ROUTES, MOBILE_LEGACY_ROUTES, MOBILE_TRACKING_URL, MOBILE_UPDATE_CONFIG_URL, type MobileAndroidRoute, type MobileAutoUpdateOptions, type MobileBody, MobileClient, type MobileLegacyRoute, type MobileMultipartPart, type MobileProtocol, type MobileQuery, type MobileRequestOptions, type MobileTrackingParams, type SdkConfig, type SearchResult, type ServerEvent, type SkillCallbacks, type SkillRequest, type SkillResponse, type TrendingApp, type WorkflowDefinition, type WorkflowResult, type WorkflowStep, encodeMultipart, handleSkillRequest, listWorkflows, runWorkflow, startServer };
+export { ApkPure, ApkPureServer, type AppDetail, type AppInfo, type AppVersion, type AppVersionVariant, type ContractCheck, type ContractReport, type ContractStatus, type DownloadOptions, type DownloadResult, type DriftEntry, MOBILE_ACCOUNT_BASE, MOBILE_ACCOUNT_ROUTES, MOBILE_ANDROID_ROUTES, MOBILE_LEGACY_ROUTES, MOBILE_TRACKING_URL, MOBILE_UPDATE_CONFIG_URL, type MobileAndroidRoute, type MobileAutoUpdateOptions, type MobileBody, MobileClient, type MobileLegacyRoute, type MobileMultipartPart, type MobileProtocol, type MobileQuery, type MobileRequestOptions, type MobileTrackingParams, type SdkConfig, type SearchResult, type ServerEvent, type SkillCallbacks, type SkillRequest, type SkillResponse, type TrendingApp, type WorkflowDefinition, type WorkflowResult, type WorkflowStep, diffReports, encodeMultipart, evaluateContract, handleSkillRequest, listWorkflows, peekPendingDrift, probeContracts, readLastReport, recordDrift, runWorkflow, startServer, takePendingDrift, writeLastReport };

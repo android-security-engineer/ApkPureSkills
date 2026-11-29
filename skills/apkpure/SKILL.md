@@ -102,6 +102,8 @@ Sourced from the Android API, so it works without a proxy.
 
 ```bash
 apkpure doctor
+apkpure contracts        # per-route response-shape report
+apkpure contracts --record   # save a snapshot; next run diffs against it
 ```
 
 Diagnoses the setup in layers: which TLS-impersonation backend is active, the
@@ -109,7 +111,12 @@ detected proxy, a live test of the Android mobile API (the default channel for
 `search`/`info`/`versions`/`download`), and a live test of the apkpure.com
 website (used only by `-m web` and the website fallback). The website test may
 report BLOCKED while every default command still works; that is expected on
-many networks. Run this first whenever search or download stops working. See
+many networks. It also prints one contract line (`Checking response contracts ... OK ✓` or
+`DRIFT ✗`). `apkpure contracts` is the detailed view: it reports whether each
+core route still returns the fields the parsers expect, plus backend signals
+(`trpc-ret`, `trpc-error-msg`, `ual-trace-id`). Exit code is non-zero on drift,
+so it works as a cron/CI canary (`scripts/watch-contracts.sh`). Run `doctor`
+first whenever search or download stops working. See
 [Anti-Scraping](#anti-scraping--cloudflare) below.
 
 ## Anti-Scraping / Cloudflare

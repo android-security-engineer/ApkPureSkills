@@ -192,6 +192,32 @@ identifiers only. If you need an iOS-specific result set, use a dedicated iOS
 store (e.g. Apple's App Store API); this tool intentionally does not simulate
 one.
 
+## Protocol Drift Detection
+
+Every response shape this tool reads is an undocumented APKPure contract, so a
+renamed field or a changed route silently degrades results (an app with no
+version, a version list that parses to zero rows) instead of raising an error.
+To make that observable:
+
+```bash
+apkpure doctor              # includes one contract summary line
+apkpure contracts           # per-route report: OK / drift / error + backend signals
+apkpure contracts --record  # save ~/.apkpure/contract-report.json, diff on next run
+apkpure contracts --json    # machine-readable; exits 1 on drift
+```
+
+`contracts` probes `search_query_new`, `get_app_detail`,
+`get_app_his_version`, and `get_top`, checks the exact dotted fields the
+parsers consume, and prints backend protocol headers (`Trpc-Ret`,
+`Trpc-Error-Msg`, `Ual-Trace-Id`, `Server`) so a signature/header rejection is
+distinguishable from a shape change. The SDK's own parsers also call
+`recordDrift()` on silent degradation; the next `contracts` run folds those
+into a `runtime` check.
+
+For scheduled monitoring use `scripts/watch-contracts.sh` (cron/systemd; non-zero
+exit on drift). Details and a fix-by-signal table are in
+[protocol-coverage.md](skills/apkpure/references/protocol-coverage.md#detecting-protocol-drift).
+
 ## Anti-Scraping / Cloudflare Bypass
 
 APKPure has two front doors with different protection:

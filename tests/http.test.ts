@@ -21,6 +21,30 @@ import { fetchText, fetchHtml, downloadFile, setProxy } from "../src/utils/http.
 import { fetch as mockFetch, ProxyAgent as MockProxyAgent } from "undici";
 import { createWriteStream, mkdirSync } from "node:fs";
 
+/**
+ * A write stream mock with the emitter surface production code relies on:
+ * `once("finish")`/`once("error")` after end(), and `write()` returning false
+ * to exercise backpressure. finish fires synchronously on end().
+ */
+function makeMockStream(writeReturns = true) {
+  const listeners: Record<string, Array<(...a: unknown[]) => void>> = {};
+  const stream = {
+    write: vi.fn(() => writeReturns),
+    end: vi.fn(() => {
+      for (const fn of listeners.finish ?? []) fn();
+    }),
+    once: vi.fn((event: string, fn: (...a: unknown[]) => void) => {
+      (listeners[event] ??= []).push(fn);
+      return stream;
+    }),
+    emit(event: string) {
+      for (const fn of listeners[event] ?? []) fn();
+    },
+    _listeners: listeners,
+  };
+  return stream;
+}
+
 describe("http utils", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -192,11 +216,33 @@ describe("http utils", () => {
   // ---- downloadFile ----
 
   describe("downloadFile", () => {
+    test("waits for drain on backpressure and finish before returning", async () => {
+      const stream = makeMockStream(false); // write() reports the buffer full
+      (createWriteStream as ReturnType<typeof vi.fn>).mockReturnValue(stream);
+      (mockFetch as ReturnType<typeof vi.fn>).mockResolvedValue({
+        ok: true,
+        headers: new Map([["content-length", "10"]]),
+        body: (async function* () {
+          yield Buffer.from("hello");
+          yield Buffer.from("world");
+        })(),
+      });
+
+      const pending = downloadFile("https://example.com/f.apk", "/tmp/f.apk");
+      // Release the drain wait once the producer has actually reached it.
+      const spin = setInterval(() => stream.emit("drain"), 2);
+      let bytes: number;
+      try {
+        bytes = await pending;
+      } finally {
+        clearInterval(spin);
+      }
+      expect(bytes).toBe(10);
+      expect(stream.end).toHaveBeenCalled();
+    });
+
     test("creates parent directories", async () => {
-      const mockStream = {
-        write: vi.fn(),
-        end: vi.fn(),
-      };
+      const mockStream = makeMockStream();
       (createWriteStream as ReturnType<typeof vi.fn>).mockReturnValue(mockStream);
       (mockFetch as ReturnType<typeof vi.fn>).mockResolvedValue({
         ok: true,
@@ -210,10 +256,7 @@ describe("http utils", () => {
 
     test("downloads file with progress callback", async () => {
       const chunks = [Buffer.from("hello"), Buffer.from("world")];
-      const mockStream = {
-        write: vi.fn(),
-        end: vi.fn(),
-      };
+      const mockStream = makeMockStream();
       (createWriteStream as ReturnType<typeof vi.fn>).mockReturnValue(mockStream);
 
       // Create an async iterable body
@@ -253,10 +296,7 @@ describe("http utils", () => {
     });
 
     test("returns 0 downloaded when body is null", async () => {
-      const mockStream = {
-        write: vi.fn(),
-        end: vi.fn(),
-      };
+      const mockStream = makeMockStream();
       (createWriteStream as ReturnType<typeof vi.fn>).mockReturnValue(mockStream);
       (mockFetch as ReturnType<typeof vi.fn>).mockResolvedValue({
         ok: true,
@@ -274,10 +314,7 @@ describe("http utils", () => {
     });
 
     test("uses proxy dispatcher when proxy option provided", async () => {
-      const mockStream = {
-        write: vi.fn(),
-        end: vi.fn(),
-      };
+      const mockStream = makeMockStream();
       (createWriteStream as ReturnType<typeof vi.fn>).mockReturnValue(mockStream);
       (mockFetch as ReturnType<typeof vi.fn>).mockResolvedValue({
         ok: true,
@@ -294,10 +331,7 @@ describe("http utils", () => {
     });
 
     test("sends default User-Agent and custom headers", async () => {
-      const mockStream = {
-        write: vi.fn(),
-        end: vi.fn(),
-      };
+      const mockStream = makeMockStream();
       (createWriteStream as ReturnType<typeof vi.fn>).mockReturnValue(mockStream);
       (mockFetch as ReturnType<typeof vi.fn>).mockResolvedValue({
         ok: true,
@@ -314,10 +348,7 @@ describe("http utils", () => {
     });
 
     test("follows redirects", async () => {
-      const mockStream = {
-        write: vi.fn(),
-        end: vi.fn(),
-      };
+      const mockStream = makeMockStream();
       (createWriteStream as ReturnType<typeof vi.fn>).mockReturnValue(mockStream);
       (mockFetch as ReturnType<typeof vi.fn>).mockResolvedValue({
         ok: true,

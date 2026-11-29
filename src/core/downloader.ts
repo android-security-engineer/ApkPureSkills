@@ -8,30 +8,49 @@ import type { DownloadOptions, DownloadResult } from "../types/index.js";
 const ANDROID_UA =
   "Dalvik/2.1.0 (Linux; U; Android 14; SM-G955F Build/AP2A.240805.005)";
 
-/**
- * d.apkpure.com is a plain CDN (no Cloudflare JA3 gate) — plain Node fetch
- * works. Only fall back to webDownload (TLS impersonation) if the direct
- * attempt fails, so the mobile-API path works without curl_cffi/curl-impersonate.
- */
+/** Fetch with progress, retrying transient failures, then fall back to the
+ * impersonation transport. A partial write is always cleaned up before retry so
+ * a resumed `.part` never mixes bytes from two attempts. */
 async function fetchApkFile(
   url: string,
   tmpPath: string,
   proxy: string,
   onProgress?: (d: number, t: number) => void
 ): Promise<void> {
+  const clean = () => { if (existsSync(tmpPath)) { try { unlinkSync(tmpPath); } catch { /* ignore */ } } };
+
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await downloadFile(url, tmpPath, {
+        headers: { "User-Agent": ANDROID_UA, Accept: "*/*" },
+        proxy,
+        onProgress,
+      });
+      return;
+    } catch (err) {
+      lastError = err;
+      clean();
+      if (attempt === 0) await new Promise((r) => setTimeout(r, 800));
+    }
+  }
+
+  // Plain Node fetch failed twice (expired token, CDN hiccup, or a JA3 gate);
+  // try the browser-fingerprint transport once before surfacing the error.
   try {
-    await downloadFile(url, tmpPath, {
-      headers: { "User-Agent": ANDROID_UA, Accept: "*/*" },
-      proxy,
-      onProgress,
-    });
-  } catch {
-    if (existsSync(tmpPath)) try { unlinkSync(tmpPath); } catch { /* ignore */ }
     await webDownload(url, tmpPath, {
       headers: { "User-Agent": ANDROID_UA, Accept: "*/*" },
       proxy,
       onProgress,
     });
+    return;
+  } catch (err) {
+    clean();
+    const reason = err instanceof Error ? err.message : String(err);
+    const prior = lastError instanceof Error ? lastError.message : "";
+    throw new Error(
+      prior && prior !== reason ? `${reason} (direct attempt: ${prior})` : reason
+    );
   }
 }
 

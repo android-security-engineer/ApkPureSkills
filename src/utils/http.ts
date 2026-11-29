@@ -109,7 +109,11 @@ export async function downloadFile(
 
     if (resp.body) {
       for await (const chunk of resp.body as AsyncIterable<Buffer>) {
-        stream.write(chunk);
+        // Respect backpressure: await the drain instead of buffering the whole
+        // file in memory when the disk write falls behind a fast CDN.
+        if (!stream.write(chunk)) {
+          await new Promise<void>((resolve) => stream.once("drain", () => resolve()));
+        }
         downloaded += chunk.length;
         if (options?.onProgress && total > 0) {
           options.onProgress(downloaded, total);
@@ -117,7 +121,14 @@ export async function downloadFile(
       }
     }
 
-    stream.end();
+    // Waiting for "finish" (not calling .end() and returning) is what makes the
+    // caller's rename()/SHA256 safe — returning before the last chunks flush
+    // silently truncates large APKs.
+    await new Promise<void>((resolve, reject) => {
+      stream.once("finish", () => resolve());
+      stream.once("error", reject);
+      stream.end();
+    });
 
     return downloaded;
   } finally {

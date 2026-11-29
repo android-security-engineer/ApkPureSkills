@@ -407,6 +407,9 @@ export class MobileClient {
   private timeout: number;
   private proxy: string;
   private locale: string;
+  /** Status/headers of the most recent transport response, for contract probes. */
+  lastResponseStatus?: number;
+  lastResponseHeaders?: Record<string, string>;
 
   constructor(config?: Partial<SdkConfig>) {
     this.headers = makeMobileHeaders();
@@ -494,6 +497,8 @@ export class MobileClient {
       proxy: this.proxy,
       resolve,
     });
+    this.lastResponseStatus = response.status;
+    this.lastResponseHeaders = response.headers;
     if (response.status < 200 || response.status >= 300) {
       const detail = response.body.toString("utf8").slice(0, 500);
       throw new Error(`Mobile API returned HTTP ${response.status}${detail ? `: ${detail}` : ""}`);

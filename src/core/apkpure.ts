@@ -14,6 +14,7 @@ import type {
   AppVersionVariant,
 } from "../types/index.js";
 import { DEFAULT_CONFIG } from "../config.js";
+import { recordDrift } from "./contracts.js";
 import type { MobileVersionEntry } from "../types/api.js";
 
 type ResolvedMode = "android" | "web" | "auto";
@@ -35,6 +36,23 @@ function useWeb(config: HasMode): boolean {
 
 function useFallback(config: HasMode): boolean {
   return config.mode === "auto";
+}
+
+
+
+/** Pull a package name out of a CMS `open_config.url` (`...?package_name=x`). */
+function extractPackageFromOpenConfig(openConfig: unknown): string | undefined {
+  const record = asRecord(openConfig);
+  if (!record) return undefined;
+  const url = typeof record.url === "string" ? record.url : "";
+  if (!url) return undefined;
+  try {
+    const parsed = new URL(url, "https://apkpure.com");
+    const pkg = parsed.searchParams.get("package_name");
+    return pkg?.trim() || undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function versionType(value: string | undefined): "apk" | "xapk" | "apks" {
@@ -217,6 +235,17 @@ function collectTrendingApps(
   }
 }
 
+/**
+ * Normalize a package name the user/agent typed. Package names are
+ * case-sensitive on the API, so we only trim and strip stray whitespace
+ * (common when an agent pastes a name with a space or newline) — we do not
+ * change case, because `com.whatsapp` and `COM.WHATSAPP` are not interchangeable
+ * for every app and lowercasing could silently target a different package.
+ */
+function normalizePackageName(packageName: string): string {
+  return packageName.replace(/\s+/g, "").trim();
+}
+
 export class ApkPure {
   private config: Required<SdkConfig>;
   private mobile: MobileClient;
@@ -250,6 +279,11 @@ export class ApkPure {
   }
 
   async search(query: string, page = 1): Promise<SearchResult> {
+    query = query.trim();
+    // An empty query is treated by the API as "match everything" and returns a
+    // 27-app default list. Returning that as search hits is misleading, so an
+    // empty query yields no results instead.
+    if (!query) return { apps: [], page };
     await this.ensureReady();
     if (useWeb(this.config)) {
       return this.scraper.search(query);
@@ -258,10 +292,20 @@ export class ApkPure {
       const resp = await this.mobile.search(query, page);
       const apps: AppInfo[] = [];
       const seen = new Set<string>();
+      // The live search feed usually carries `app_info`, but for some
+      // recommendations it only carries the package name inside an
+      // `open_config.url`. Fall back to a targeted detail lookup so a result
+      // never comes back without a name/version.
+      const missing: Array<{ packageName: string; openUrl?: string }> = [];
       for (const block of resp.data?.data ?? []) {
         for (const item of block.data ?? []) {
           const info = item.app_info;
-          if (!info?.package_name || seen.has(info.package_name)) continue;
+          if (!info) {
+            const candidate = extractPackageFromOpenConfig(item.open_config);
+            if (candidate) missing.push({ packageName: candidate, openUrl: item.open_config?.url });
+            continue;
+          }
+          if (!info.package_name || seen.has(info.package_name)) continue;
           seen.add(info.package_name);
           apps.push({
             packageName: info.package_name,
@@ -275,6 +319,41 @@ export class ApkPure {
           });
         }
       }
+      // Fill gaps concurrently but bounded; failures are skipped, never thrown.
+      const candidates = missing
+        .filter((m) => !seen.has(m.packageName))
+        .slice(0, 8);
+      if (candidates.length) {
+        const details = await Promise.all(
+          candidates.map(async ({ packageName }) => {
+            try {
+              const detail = await this.mobile.getDetail(packageName);
+              return detail.app_detail
+                ? {
+                  packageName: detail.app_detail.package_name || packageName,
+                  name: detail.app_detail.title || packageName,
+                  version: detail.app_detail.version_name ?? "",
+                  iconUrl: detail.app_detail.icon_url,
+                  description: detail.app_detail.description_short,
+                  developer: detail.app_detail.developer,
+                  category: detail.app_detail.category ?? detail.app_detail.category_name,
+                  rating: detail.app_detail.review_stars === undefined
+                    ? undefined
+                    : String(detail.app_detail.review_stars),
+                }
+                : null;
+            } catch {
+              return null;
+            }
+          })
+        );
+        for (const app of details) {
+          if (!app || seen.has(app.packageName)) continue;
+          seen.add(app.packageName);
+          apps.push(app);
+        }
+      }
+      if (!apps.length) recordDrift("search", "GET /v3/search_query_new", "data.data.0.data");
       return { apps, page };
     } catch (err) {
       if (useFallback(this.config)) {
@@ -285,6 +364,8 @@ export class ApkPure {
   }
 
   async getInfo(packageName: string): Promise<AppDetail | null> {
+    packageName = normalizePackageName(packageName);
+    if (!packageName) return null;
     await this.ensureReady();
     if (useWeb(this.config)) {
       return this.scraper.getInfo(packageName);
@@ -292,7 +373,18 @@ export class ApkPure {
     try {
       const resp = await this.mobile.getDetail(packageName);
       const d = resp.app_detail;
-      if (!d) return null;
+      if (!d) {
+        recordDrift("info", "GET /v3/get_app_detail", "app_detail");
+        return null;
+      }
+      // Silent degradation guard: the parsers below tolerate absent fields by
+      // filling defaults, so a renamed field would otherwise yield an app with
+      // no version/URL instead of an error. Report those gaps instead.
+      const gaps: string[] = [];
+      if (!d.version_name) gaps.push("app_detail.version_name");
+      if (!d.asset?.url) gaps.push("app_detail.asset.url");
+      if (!d.title) gaps.push("app_detail.title");
+      if (gaps.length) recordDrift("info", "GET /v3/get_app_detail", ...gaps);
       const rating = d.review_stars ?? d.comment_score_stars ?? d.rating;
       return {
         packageName: d.package_name,
@@ -321,13 +413,28 @@ export class ApkPure {
   }
 
   async getVersions(packageName: string): Promise<AppVersion[]> {
+    packageName = normalizePackageName(packageName);
+    if (!packageName) return [];
     await this.ensureReady();
     if (useWeb(this.config)) {
       return this.scraper.getVersions(packageName);
     }
     try {
       const response = await this.mobile.getVersionHistory(packageName);
-      return mapMobileVersions(response.version_list ?? []);
+      if (!Array.isArray(response.version_list)) {
+        recordDrift("versions", "GET /v3/get_app_his_version", "version_list");
+        return [];
+      }
+      const versions = mapMobileVersions(response.version_list);
+      if (response.version_list.length && !versions.length) {
+        // Rows came back but none survived parsing — the row shape changed.
+        recordDrift(
+          "versions",
+          "GET /v3/get_app_his_version",
+          "version_list.asset.url",
+        );
+      }
+      return versions;
     } catch (err) {
       if (useFallback(this.config)) {
         return this.scraper.getVersions(packageName);
@@ -340,6 +447,8 @@ export class ApkPure {
     packageName: string,
     options: DownloadOptions
   ): Promise<DownloadResult> {
+    packageName = normalizePackageName(packageName);
+    if (!packageName) throw new Error("package name is empty");
     await this.ensureReady();
     const detail = await this.getInfo(packageName);
     if (!detail?.downloadUrl) {
@@ -385,6 +494,7 @@ export class ApkPure {
       const apps: TrendingApp[] = [];
       collectTrendingApps(response, apps, new Set<string>());
       if (apps.length > 0) return apps;
+      recordDrift("trending", "GET /v3/get_top", "data.0.data");
     } catch {
       // fall through to the web channel below
     }
