@@ -2,13 +2,14 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createConnection } from "node:net";
+import { lanIpv4Addresses } from "./lan.js";
 
 export interface ProxySource {
   url: string;
   source: string;
 }
 
-const PROBE_HOST = "tapi.pureapk.com";
+const PROBE_HOST = "hyapi.pureapk.com";
 const PROBE_PORT = 443;
 const PROBE_TIMEOUT = 3000;
 
@@ -153,6 +154,21 @@ export async function detectProxy(): Promise<ProxySource | null> {
     if (works) {
       cachedProxy = { url: proxyUrl, source: name };
       return cachedProxy;
+    }
+  }
+
+  // 4. Any of this machine's LAN IPs on the same proxy ports. A session whose
+  //    proxy lives at a LAN address (e.g. a phone sharing Clash over Wi-Fi)
+  //    and whose env var points at a different port would otherwise never find
+  //    it, because step 3 only probes 127.0.0.1.
+  for (const lanIp of lanIpv4Addresses()) {
+    for (const { port, name } of COMMON_PROXY_PORTS) {
+      if (!(await checkPortOpen(port, lanIp))) continue;
+      const proxyUrl = `http://${lanIp}:${port}`;
+      if (await testProxyWorks(proxyUrl)) {
+        cachedProxy = { url: proxyUrl, source: `${name} on LAN ${lanIp}` };
+        return cachedProxy;
+      }
     }
   }
 

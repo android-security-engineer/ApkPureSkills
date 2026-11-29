@@ -11,8 +11,10 @@ import type {
   DownloadResult,
   DownloadOptions,
   TrendingApp,
+  AppVersionVariant,
 } from "../types/index.js";
 import { DEFAULT_CONFIG } from "../config.js";
+import type { MobileVersionEntry } from "../types/api.js";
 
 type ResolvedMode = "android" | "web" | "auto";
 
@@ -33,6 +35,186 @@ function useWeb(config: HasMode): boolean {
 
 function useFallback(config: HasMode): boolean {
   return config.mode === "auto";
+}
+
+function versionType(value: string | undefined): "apk" | "xapk" | "apks" {
+  const normalized = value?.toLowerCase();
+  return normalized === "xapk" || normalized === "apks" ? normalized : "apk";
+}
+
+function mapMobileVariant(entry: MobileVersionEntry): AppVersionVariant | null {
+  const downloadUrl = entry.asset?.url?.trim();
+  if (!downloadUrl) return null;
+
+  return {
+    downloadUrl,
+    fileSize:
+      entry.asset?.size === undefined ? undefined : String(entry.asset.size),
+    type: versionType(entry.asset?.type),
+    nativeCode: entry.native_code,
+  };
+}
+
+/**
+ * Prefix a high-level failure with the underlying reason. Without it callers
+ * only see `Search failed for "x"` and have no way to tell a DNS/TLS/proxy
+ * problem from a real API rejection.
+ */
+function explainFailure(label: string, err: unknown): Error {
+  const reason = err instanceof Error ? err.message : String(err);
+  const hint = /proxy|connect|tunnel|socket|ENOTFOUND|ECONN|TLS|SSL/i.test(reason)
+    ? " — run `apkpure doctor` to check the proxy and network"
+    : "";
+  return new Error(reason ? `${label} — ${reason}${hint}` : label);
+}
+
+function variantPriority(variant: AppVersionVariant): number {
+  const nativeCode = variant.nativeCode?.map((value) => value.toLowerCase()) ?? [];
+  return nativeCode.some((value) => value === "universal" || value === "unlimited")
+    ? 0
+    : 1;
+}
+
+/**
+ * Detail screenshots come back either as plain URL strings or as
+ * `{ thumbnail, original }` objects; flatten to the URL clients can show.
+ */
+function extractScreenshotUrls(
+  screenshots: Array<string | { thumbnail?: { url?: string }; original?: { url?: string } }> | undefined,
+): string[] | undefined {
+  if (!screenshots?.length) return undefined;
+  const urls = screenshots
+    .map((item) =>
+      typeof item === "string" ? item : item.original?.url ?? item.thumbnail?.url ?? ""
+    )
+    .filter((url): url is string => Boolean(url));
+  return urls.length ? urls : undefined;
+}
+
+function mapMobileVersions(entries: MobileVersionEntry[]): AppVersion[] {
+  const grouped = new Map<
+    string,
+    {
+      version: string;
+      versionCode: number;
+      primary: AppVersionVariant;
+      variants: AppVersionVariant[];
+      updateDate?: string;
+      whatsNew?: string;
+    }
+  >();
+
+  for (const entry of entries) {
+    const version = entry.version_name?.trim();
+    const versionCode = Number(entry.version_code);
+    const variant = mapMobileVariant(entry);
+    if (!version || !Number.isFinite(versionCode) || !variant) continue;
+
+    // The history endpoint can return one row per ABI/package variant. Group
+    // those rows by release while retaining every usable asset for callers
+    // that need to make an architecture-aware choice.
+    const key = `${version}:${versionCode}`;
+    const current = grouped.get(key);
+    if (!current) {
+      grouped.set(key, {
+        version,
+        versionCode,
+        primary: variant,
+        variants: [variant],
+        updateDate: entry.update_date,
+        whatsNew: entry.whatsnew,
+      });
+      continue;
+    }
+
+    const duplicate = current.variants.some(
+      (candidate) =>
+        candidate.downloadUrl === variant.downloadUrl &&
+        candidate.type === variant.type &&
+        JSON.stringify(candidate.nativeCode ?? []) ===
+          JSON.stringify(variant.nativeCode ?? [])
+    );
+    if (!duplicate) current.variants.push(variant);
+    if (variantPriority(variant) < variantPriority(current.primary)) {
+      current.primary = variant;
+    }
+    current.updateDate ??= entry.update_date;
+    current.whatsNew ??= entry.whatsnew;
+  }
+
+  return [...grouped.values()].map((release) => ({
+    version: release.version,
+    versionCode: release.versionCode,
+    downloadUrl: release.primary.downloadUrl,
+    fileSize: release.primary.fileSize,
+    type: release.primary.type,
+    nativeCode: release.primary.nativeCode,
+    updateDate: release.updateDate,
+    whatsNew: release.whatsNew,
+    ...(release.variants.length > 1 ? { variants: release.variants } : {}),
+  }));
+}
+
+type JsonRecord = Record<string, unknown>;
+
+function asRecord(value: unknown): JsonRecord | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as JsonRecord
+    : null;
+}
+
+function firstString(record: JsonRecord, ...keys: string[]): string {
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return "";
+}
+
+/**
+ * Rank/CMS responses use the same card envelope as search, but the envelope
+ * differs between app versions. Walk the JSON rather than tying the public
+ * trending API to one response nesting level.
+ */
+function collectTrendingApps(
+  value: unknown,
+  apps: TrendingApp[],
+  seen: Set<string>,
+): void {
+  if (Array.isArray(value)) {
+    for (const item of value) collectTrendingApps(item, apps, seen);
+    return;
+  }
+  const record = asRecord(value);
+  if (!record) return;
+
+  const nestedInfo = asRecord(record.app_info) ?? asRecord(record.appInfo);
+  const info = nestedInfo ?? record;
+  const packageName = firstString(info, "package_name", "packageName", "pkg_name", "pkgName");
+  if (packageName && !seen.has(packageName)) {
+    seen.add(packageName);
+    const title = firstString(info, "title", "name", "app_name", "appName") || packageName;
+    const iconUrl =
+      firstString(info, "icon_url", "iconUrl", "icon") ||
+      firstString(asRecord(asRecord(info.icon)?.thumbnail) ?? {}, "url") ||
+      firstString(asRecord(asRecord(info.icon)?.original) ?? {}, "url");
+    const detail = firstString(
+      info,
+      "detail_url",
+      "detailUrl",
+      "url",
+    ) || firstString(asRecord(record.open_config) ?? {}, "url");
+    apps.push({
+      title,
+      iconUrl,
+      detailUrl: detail || `https://apkpure.com/${packageName}`,
+    });
+  }
+
+  for (const [key, child] of Object.entries(record)) {
+    if (key === "app_info" || key === "appInfo") continue;
+    collectTrendingApps(child, apps, seen);
+  }
 }
 
 export class ApkPure {
@@ -94,11 +276,11 @@ export class ApkPure {
         }
       }
       return { apps, page };
-    } catch {
+    } catch (err) {
       if (useFallback(this.config)) {
         return this.scraper.search(query);
       }
-      throw new Error(`Search failed for "${query}"`);
+      throw explainFailure(`Search failed for "${query}"`, err);
     }
   }
 
@@ -111,35 +293,47 @@ export class ApkPure {
       const resp = await this.mobile.getDetail(packageName);
       const d = resp.app_detail;
       if (!d) return null;
+      const rating = d.review_stars ?? d.comment_score_stars ?? d.rating;
       return {
         packageName: d.package_name,
         name: d.title,
         version: d.version_name ?? "",
-        versionCode: d.version_code,
+        versionCode: Number(d.version_code) || 0,
         iconUrl: d.icon_url,
-        description: d.description_short ?? d.description,
+        description: d.description_short || d.description,
         developer: d.developer,
-        rating: d.rating,
-        category: d.category,
+        rating: rating === undefined || rating === null ? undefined : String(rating),
+        category: d.category ?? d.category_name,
         updateDate: d.update_date,
         requiresAndroid: d.requires_android,
         downloadUrl: d.asset?.url ?? "",
         fileType:
           (d.asset?.type?.toLowerCase() as "apk" | "xapk" | "apks") ?? "apk",
-        screenshots: d.screenshots,
+        screenshots: extractScreenshotUrls(d.screenshots),
         nativeCode: d.native_code,
       };
-    } catch {
+    } catch (err) {
       if (useFallback(this.config)) {
         return this.scraper.getInfo(packageName);
       }
-      throw new Error(`Get info failed for "${packageName}"`);
+      throw explainFailure(`Get info failed for "${packageName}"`, err);
     }
   }
 
   async getVersions(packageName: string): Promise<AppVersion[]> {
     await this.ensureReady();
-    return this.scraper.getVersions(packageName);
+    if (useWeb(this.config)) {
+      return this.scraper.getVersions(packageName);
+    }
+    try {
+      const response = await this.mobile.getVersionHistory(packageName);
+      return mapMobileVersions(response.version_list ?? []);
+    } catch (err) {
+      if (useFallback(this.config)) {
+        return this.scraper.getVersions(packageName);
+      }
+      throw explainFailure(`Get versions failed for "${packageName}"`, err);
+    }
   }
 
   async download(
@@ -165,11 +359,15 @@ export class ApkPure {
           `Version "${options.version}" not found for "${packageName}"`
         );
       }
-      const directUrl = await this.scraper.getDownloadUrl(
-        packageName,
-        target.versionCode
-      );
-      if (directUrl) downloadUrl = directUrl;
+      if (!useWeb(this.config) && target.downloadUrl) {
+        downloadUrl = target.downloadUrl;
+      } else {
+        const directUrl = await this.scraper.getDownloadUrl(
+          packageName,
+          target.versionCode
+        );
+        if (directUrl) downloadUrl = directUrl;
+      }
       fileType = target.type;
     }
 
@@ -178,6 +376,25 @@ export class ApkPure {
 
   async trending(): Promise<TrendingApp[]> {
     await this.ensureReady();
-    return this.scraper.trending();
+    if (useWeb(this.config)) return this.scraper.trending();
+    try {
+      // `get_top` is the Android home-rank feed. `get_market_rank` returns an
+      // empty list on the live host, and the website `/game-24h` page is
+      // hard-blocked by Cloudflare, so this is the working trending source.
+      const response = await this.mobile.getTrending(1, 10);
+      const apps: TrendingApp[] = [];
+      collectTrendingApps(response, apps, new Set<string>());
+      if (apps.length > 0) return apps;
+    } catch {
+      // fall through to the web channel below
+    }
+    if (useFallback(this.config)) {
+      try {
+        return await this.scraper.trending();
+      } catch {
+        return [];
+      }
+    }
+    return [];
   }
 }

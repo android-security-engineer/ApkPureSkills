@@ -27,12 +27,24 @@ export interface AppDetail extends AppInfo {
   nativeCode?: string[];
 }
 
+export interface AppVersionVariant {
+  downloadUrl: string;
+  fileSize?: string;
+  type: "apk" | "xapk" | "apks";
+  nativeCode?: string[];
+}
+
 export interface AppVersion {
   version: string;
   versionCode: number;
   downloadUrl: string;
   fileSize?: string;
   type: "apk" | "xapk" | "apks";
+  nativeCode?: string[];
+  updateDate?: string;
+  whatsNew?: string;
+  /** All ABI/package assets returned for this release, when there is more than one. */
+  variants?: AppVersionVariant[];
 }
 
 export interface SearchResult {

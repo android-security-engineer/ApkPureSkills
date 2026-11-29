@@ -8,7 +8,7 @@
   "plugins": [
     {
       "name": "apkpure",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "Search, get info, list versions, and download Android APK files from APKPure. 24 built-in workflows for AI agents: search-and-download, app-intelligence, security-scan, batch-download, version-audit, and more. Auto proxy detection for GFW environments.",
       "source": "./",
       "author": {

@@ -6,16 +6,18 @@
 2. [Anti-Scraping / Cloudflare Bypass](#anti-scraping--cloudflare-bypass)
 3. [Proxy Auto-Detection](#proxy-auto-detection)
 4. [Mobile API Protocol](#mobile-api-protocol)
-5. [Web Scraping Selectors](#web-scraping-selectors)
-6. [TypeScript API](#typescript-api)
+5. [Protocol Coverage Matrix](protocol-coverage.md)
+6. [Web Scraping Selectors](#web-scraping-selectors)
+7. [TypeScript API](#typescript-api)
 
 ## Architecture
 
 ```
 ApkPure (SDK entry, default mode: android)
-├── MobileClient     — tapi.pureapk.com/v3 Android app backend (primary)
+├── MobileClient     — hyapi.pureapk.com/v3 Android app backend (primary)
 │   ├── GET /search_query_new    — search apps
-│   └── GET /get_app_detail      — app detail (MD5-signed headers)
+│   ├── POST /get_app_detail     — Nano/Proto app detail
+│   └── GET /get_app_his_version — version history (MD5-signed headers)
 ├── ScrapingClient   — apkpure.com HTML parsing (web channel)
 │   ├── search page              — CSS selectors
 │   ├── detail page              — data-* attributes
@@ -28,8 +30,10 @@ Mode `auto`: tries MobileClient first, falls back to ScrapingClient on error.
 Mode `web`: ScrapingClient only.
 Legacy aliases still accepted: `api` → `android`, `scraping` → `web`.
 
-`versions` and `trending` have no mobile-API equivalent and always use the web
-channel. iOS: not implemented — the APKPure iOS app exposes no independent store
+`versions` uses the mobile version-history endpoint. `trending` uses the mobile
+market-rank endpoint in `android`/`auto` mode and falls back to the web channel
+only in `auto`. In `auto` mode, version-history failures also fall back to the
+web scraper. iOS: not implemented — the APKPure iOS app exposes no independent store
 protocol, so there is no iOS result set to target (borrowing iOS identifiers for
 the mobile API would not change the queryable dataset).
 
@@ -43,14 +47,15 @@ either resets the connection or serves a "Just a moment…" JS challenge. Adding
 browser-like HTTP headers does **not** help; the block happens at the TLS layer,
 before any header is read.
 
-> The **mobile API** (`tapi.pureapk.com`, the default channel) is protected by
+> The **mobile API** (`hyapi.pureapk.com`, the default channel) is protected by
 > Cloudflare **plus** a signed-header protocol (see
 > [Mobile API Protocol](#mobile-api-protocol)). The SDK passes both: browser
 > TLS fingerprint (`curl_cffi`, Chrome 136) pinned to genuine Cloudflare IPs
 > (via Cloudflare DoH, bypassing polluted local DNS) plus full Android
 > device/signature headers. That's why the default `android` mode already
 > works with zero setup and no proxy. The bypass below matters for the web
-> channel (`versions` / `trending` / `-m web`).
+> channel (`trending` / `-m web`) and for `versions` only when `auto` mode
+> falls back after a mobile API failure.
 
 ### How the bypass works
 
@@ -128,7 +133,7 @@ Result is cached for the process lifetime. Use `--proxy` to override.
 
 ## Mobile API Protocol
 
-Base URL: `https://tapi.pureapk.com/v3` (same backend the APKPure Android app uses)
+Base URL: `https://hyapi.pureapk.com/v3` (same backend the APKPure Android app uses)
 
 Authentication: custom headers `Ual-Access-*` containing device info, app info, and user auth key.
 
@@ -137,25 +142,28 @@ Transport requirements (both must hold, otherwise Cloudflare rejects the request
 1. **Browser TLS fingerprint** — requests go out via `curl_cffi` low-level `Curl`
    with `IMPERSONATE=chrome136` (`src/client/mobile-transport.ts`), not Node's
    native TLS stack.
-2. **Genuine Cloudflare IP** — `tapi.pureapk.com` is resolved via Cloudflare DoH
+2. **Genuine Cloudflare IP** — `hyapi.pureapk.com` is resolved via Cloudflare DoH
    (`1.1.1.1/dns-query`, `src/utils/resolve.ts`) and pinned with curl `RESOLVE`,
    bypassing polluted local DNS. Override with `APKPURE_MOBILE_RESOLVE`
    (comma-separated IPs) if DoH is unreachable in your network.
 
-### Signature (GET requests carry the signed body too)
+### Signature
 
 ```
-body = JSON.stringify({ package_name: "com.whatsapp", hl: "en-US" })
+body = JSON.stringify({ package_name: "com.whatsapp" })  # POST only
 timestamp = Date.now().toString()
 nonce = random 8-digit string
 signature = MD5(body + timestamp + SIGN_SECRET + nonce)
 ```
 
-Headers for signed requests:
+POST headers:
 - `Ual-Access-Signature`: the MD5 signature
 - `Ual-Access-Timestamp`: millisecond timestamp
 - `Ual-Access-Nonce`: random nonce
 - `Content-Type`: `application/json; charset=utf-8`
+
+GET requests have no body, an empty `Ual-Access-Signature`, and no
+`Content-Type`; the query string is not included in the signature.
 
 ### Search endpoint
 
@@ -182,18 +190,34 @@ Response structure:
 ### Detail endpoint
 
 ```
-GET /get_app_detail?package_name=com.whatsapp&hl=en-US
-(signed Ual-Access-* headers, same signature scheme as above)
+POST /get_app_detail?hl=en-US
+(binary Nano/Proto request body and signed Ual-Access-* headers)
 ```
 
 Response: `app_detail` object with title, version, description, `asset`
 (download URL + sha1 + size + type), `native_code` (supported CPU ABIs, e.g.
 `["arm64-v8a","armeabi-v7a","x86","x86_64"]`), screenshots.
 
-Each version ships **one** file: a universal APK covering every ABI in
-`native_code`, or an XAPK bundle containing the matching native libraries —
-there is no per-architecture download to choose from (`asset.urls` carries the
-same single link).
+The detail response provides one current `asset` URL and its supported
+`native_code`. Version history is different: it can contain several rows for
+the same release, each with a different ABI/package asset. The SDK exposes the
+selected primary asset on `AppVersion` and keeps every additional asset in
+`AppVersion.variants`; a universal or unlimited variant is preferred when one
+is present.
+
+### Version history endpoint
+
+```
+GET /get_app_his_version?package_name=com.whatsapp&hl=en-US
+(signed Ual-Access-* headers, same signature scheme as above)
+```
+
+Response: `version_list`, with entries containing `version_name`,
+`version_code`, `package_name`, `native_code`, `update_date`, `whatsnew`, and
+an `asset` object (`url`, `type`, and sometimes `size`). The endpoint can
+return multiple ABI variants for one version code; the SDK groups those rows
+into one release, preserves all usable assets in `variants`, and exposes a
+universal/unlimited asset as the primary download when available.
 
 ## Web Scraping Selectors
 
@@ -267,6 +291,17 @@ interface AppVersion {
   downloadUrl: string;
   fileSize?: string;
   type: "apk" | "xapk" | "apks";
+  nativeCode?: string[];
+  updateDate?: string;
+  whatsNew?: string;
+  variants?: AppVersionVariant[];
+}
+
+interface AppVersionVariant {
+  downloadUrl: string;
+  fileSize?: string;
+  type: "apk" | "xapk" | "apks";
+  nativeCode?: string[];
 }
 
 interface SearchResult {

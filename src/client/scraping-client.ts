@@ -1,4 +1,5 @@
 import * as cheerio from "cheerio";
+import type { Element } from "domhandler";
 import { webFetchHtml } from "../utils/web.js";
 import { WEB_BASE_URL, DOWNLOAD_BASE_URL } from "../config.js";
 import type {
@@ -42,7 +43,7 @@ export class ScrapingClient {
 
   private extractSearchResult(
     $: cheerio.CheerioAPI,
-    el: cheerio.Cheerio<cheerio.Element>
+    el: cheerio.Cheerio<Element>
   ): AppInfo | null {
     const name = el.find("p.p1").text().trim();
     if (!name) return null;

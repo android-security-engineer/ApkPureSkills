@@ -285,7 +285,11 @@ function resolveTemplate(
         if (val && typeof val === "object") val = (val as Record<string, unknown>)[k];
         else return template;
       }
-      return val ?? template;
+      // An unprovided param must resolve to "absent" (undefined), not the
+      // literal "{{version}}". Callers pass it straight into SDK options, where
+      // a literal would be looked up as a version that does not exist and abort
+      // the step (e.g. `download-and-verify` without `-v`).
+      return val === undefined || val === null ? undefined : val;
     }
     return template.replace(/\{\{(\w+(?:\.\w+)*)\}\}/g, (_, path) => {
       const keys = path.split(".");
@@ -358,13 +362,24 @@ async function executeStep(
         if (!packagesRaw) return { success: false, error: "packages is required" };
         const packages = packagesRaw.split(",").map((p: string) => p.trim()).filter(Boolean);
         if (packages.length === 0) return { success: false, error: "no valid package names" };
-        const results: { package: string; info?: Record<string, unknown>; error?: string }[] = [];
+        const results: { package: string; info?: Record<string, unknown>; valid?: boolean; error?: string }[] = [];
         for (const pkg of packages) {
           try {
             const detail = await sdk.getInfo(pkg);
-            results.push({ package: pkg, info: detail as unknown as Record<string, unknown> ?? undefined });
+            if (detail) {
+              results.push({ package: pkg, valid: true, info: detail as unknown as Record<string, unknown> });
+            } else {
+              // The API answers unknown packages with an empty `app_detail`
+              // rather than an error; surface that as an explicit miss instead
+              // of an entry with neither `info` nor `error`.
+              results.push({ package: pkg, valid: false, error: "App not found" });
+            }
           } catch (err) {
-            results.push({ package: pkg, error: err instanceof Error ? err.message : String(err) });
+            results.push({
+              package: pkg,
+              valid: false,
+              error: err instanceof Error ? err.message : String(err),
+            });
           }
         }
         return { success: true, data: results };
@@ -419,6 +434,11 @@ export async function runWorkflow(
 
   const outputDir = options?.outputDir ?? DEFAULT_DOWNLOAD_DIR;
   const ctx: StepContext = { ...params };
+  // `version` is optional for every workflow that mentions it; drop it so
+  // `{{version}}` resolves to undefined instead of the caller's empty string.
+  for (const key of ["version", "currentVersion", "packages", "package", "query"] as const) {
+    if (ctx[key] === "") delete ctx[key];
+  }
   const stepResults: WorkflowResult["steps"] = [];
 
   for (const step of definition.steps) {
@@ -737,16 +757,16 @@ export async function runWorkflow(
       break;
     }
     case "batch-validate": {
-      const batchInfo = ctx.batchInfo as { package: string; info?: Record<string, unknown>; error?: string }[] | undefined;
+      const batchInfo = ctx.batchInfo as { package: string; info?: Record<string, unknown>; valid?: boolean; error?: string }[] | undefined;
       output = {
         results: batchInfo?.map((r) => ({
           package: r.package,
-          valid: !!r.info,
+          valid: r.valid ?? !!r.info,
           name: (r.info as any)?.name,
         })),
         total: batchInfo?.length ?? 0,
-        valid: batchInfo?.filter((r) => r.info).length ?? 0,
-        invalid: batchInfo?.filter((r) => !r.info).length ?? 0,
+        valid: batchInfo?.filter((r) => r.valid ?? !!r.info).length ?? 0,
+        invalid: batchInfo?.filter((r) => !(r.valid ?? !!r.info)).length ?? 0,
       };
       break;
     }

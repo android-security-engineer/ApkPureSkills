@@ -5,9 +5,9 @@ var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __getProtoOf = Object.getPrototypeOf;
 var __hasOwnProp = Object.prototype.hasOwnProperty;
-var __export = (target, all) => {
-  for (var name in all)
-    __defProp(target, name, { get: all[name], enumerable: true });
+var __export = (target, all2) => {
+  for (var name in all2)
+    __defProp(target, name, { get: all2[name], enumerable: true });
 };
 var __copyProps = (to, from, except, desc) => {
   if (from && typeof from === "object" || typeof from === "function") {
@@ -32,6 +32,14 @@ var index_exports = {};
 __export(index_exports, {
   ApkPure: () => ApkPure,
   ApkPureServer: () => ApkPureServer,
+  MOBILE_ACCOUNT_BASE: () => MOBILE_ACCOUNT_BASE,
+  MOBILE_ACCOUNT_ROUTES: () => MOBILE_ACCOUNT_ROUTES,
+  MOBILE_ANDROID_ROUTES: () => MOBILE_ANDROID_ROUTES,
+  MOBILE_LEGACY_ROUTES: () => MOBILE_LEGACY_ROUTES,
+  MOBILE_TRACKING_URL: () => MOBILE_TRACKING_URL,
+  MOBILE_UPDATE_CONFIG_URL: () => MOBILE_UPDATE_CONFIG_URL,
+  MobileClient: () => MobileClient,
+  encodeMultipart: () => encodeMultipart,
   handleSkillRequest: () => handleSkillRequest,
   listWorkflows: () => listWorkflows,
   runWorkflow: () => runWorkflow,
@@ -41,6 +49,9 @@ module.exports = __toCommonJS(index_exports);
 
 // src/server.ts
 var import_node_http = require("http");
+
+// src/client/mobile-client.ts
+var import_node_crypto3 = require("crypto");
 
 // src/utils/headers.ts
 var import_node_crypto2 = require("crypto");
@@ -75,64 +86,83 @@ var DEFAULT_CONFIG = {
   proxy: ""
 };
 var MOBILE_CONFIG = {
-  apiBase: "https://tapi.pureapk.com/v3",
+  // This is the production host selected by AccessConfig in APKPure 3.20.x.
+  // `tapi` was used by an older web/API implementation and does not match the
+  // Android request signing and routing contract for hyapi.pureapk.com.
+  apiBase: "https://hyapi.pureapk.com/v3",
   authKey: "qNKrYmW8SSUqJ73k3P2yfMxRTo3sJTR",
   signSecret: "d33cb23fd17fda8ea38be504929b77ef",
-  userAgent: "Dalvik/2.1.0 (Linux; U; Android 14; SM-G955F Build/AP2A.240805.005); APKPure/3.20.6309 (Aegon)"
+  userAgent: "Dalvik/2.1.0 (Linux; U; Android 13; redroid13_x86_64 Build/TQ3A.230805.001.S1); APKPure/3.20.7901 (Aegon)",
+  userAgentWebView: "Mozilla/5.0 (Linux; Android 13; redroid13_x86_64 Build/TQ3A.230805.001.S1) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 };
 var WEB_BASE_URL = "https://apkpure.com";
 var DOWNLOAD_BASE_URL = "https://d.apkpure.com/b/APK";
 
 // src/utils/headers.ts
 var cachedHeaders = null;
+function env(name, fallback) {
+  return process.env[name]?.trim() || fallback;
+}
+function jsonEnv(name, fallback) {
+  const value = process.env[name];
+  if (!value) return fallback;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return fallback;
+  }
+}
 function makeMobileHeaders() {
-  if (cachedHeaders) return cachedHeaders;
-  const uuid = generateDeviceId();
+  if (cachedHeaders) return { ...cachedHeaders };
+  const androidId = env("APKPURE_ANDROID_ID", generateDeviceId());
+  const uuid = env("APKPURE_UUID", (0, import_node_crypto2.randomUUID)());
+  const qimei = env("APKPURE_QIMEI", "");
+  const qimeiToken = env("APKPURE_QIMEI_TOKEN", "");
   const projectA = {
     device_info: {
-      abis: ["arm64-v8a", "armeabi-v7a"],
-      android_id: uuid,
-      brand: "samsung",
+      abis: ["x86_64", "arm64-v8a", "x86", "armeabi-v7a", "armeabi"],
+      android_id: androidId,
+      brand: env("APKPURE_DEVICE_BRAND", "redroid"),
       country: "United States",
       country_code: "US",
       imei: "",
       language: "en-US",
-      manufacturer: "samsung",
-      mode: "SM-G955F",
-      os_ver: "34",
-      os_ver_name: "14",
+      manufacturer: env("APKPURE_DEVICE_MANUFACTURER", "redroid"),
+      mode: env("APKPURE_DEVICE_MODEL", "redroid13_x86_64"),
+      os_ver: "33",
+      os_ver_name: "13",
       platform: 1,
-      product: "dream2lte",
-      screen_height: 2888,
-      screen_width: 1440
+      product: env("APKPURE_DEVICE_PRODUCT", "redroid_x86_64"),
+      screen_height: 1184,
+      screen_width: 720
     },
     host_app_info: {
-      build_no: "873",
+      build_no: "1276",
       channel: "",
       md5: "",
       pkg_name: "com.apkpure.aegon",
-      sdk_ver: "3.20.6309",
-      version_code: 3206397,
-      version_name: "3.20.6309"
+      sdk_ver: "3.20.7901",
+      version_code: 3207917,
+      version_name: "3.20.7901"
     },
     net_info: {
       carrier_code: 0,
       ipv4: "",
       ipv6: "",
       mac_address: "",
-      net_type: 1,
-      use_vpn: false,
+      net_type: 0,
+      use_vpn: true,
       wifi_bssid: "",
       wifi_ssid: ""
     },
     user_info: {
       auth_key: MOBILE_CONFIG.authKey,
       country: "United States",
-      country_code: "US",
+      country_code: "",
       guid: "",
       language: "en-US",
-      qimei: "",
-      qimei_token: "",
+      qimei,
+      qimei_token: qimeiToken,
       user_id: "",
       uuid
     }
@@ -152,30 +182,73 @@ function makeMobileHeaders() {
       street: ""
     }
   };
+  const parsedExtraHeaders = jsonEnv("APKPURE_EXTRA_HEADERS", {});
+  const extraHeaders = parsedExtraHeaders !== null && typeof parsedExtraHeaders === "object" && !Array.isArray(parsedExtraHeaders) ? parsedExtraHeaders : {};
   cachedHeaders = {
     "User-Agent": MOBILE_CONFIG.userAgent,
+    "User-Agent-WebView": MOBILE_CONFIG.userAgentWebView ?? "",
     "Ual-Access-Businessid": "projecta",
     "Ual-Access-ProjectA": JSON.stringify(projectA),
     "Ual-Access-ExtInfo": JSON.stringify(extInfo),
-    "Ual-Access-Sequence": (0, import_node_crypto2.randomUUID)(),
+    "Ual-Access-Sequence": env("APKPURE_ACCESS_SEQUENCE", (0, import_node_crypto2.randomUUID)()),
     "Ual-Access-Signature": "",
     "Ual-Access-Nonce": "0",
     "Ual-Access-Timestamp": "0",
-    "Accept-Encoding": "gzip"
+    "Accept-Encoding": "gzip",
+    ...Object.fromEntries(
+      Object.entries(extraHeaders).filter(
+        (entry) => typeof entry[1] === "string"
+      )
+    )
   };
-  return cachedHeaders;
+  return { ...cachedHeaders };
 }
-function signBody(headers, body) {
-  const ts = Date.now().toString();
-  const nonce = Math.random().toString().slice(2, 10);
-  const sig = md5(body + ts + MOBILE_CONFIG.signSecret + nonce);
+function makeLegacyMobileHeaders(path = "") {
+  const parsedExtraHeaders = jsonEnv("APKPURE_EXTRA_HEADERS", {});
+  const extraHeaders = parsedExtraHeaders !== null && typeof parsedExtraHeaders === "object" && !Array.isArray(parsedExtraHeaders) ? Object.fromEntries(
+    Object.entries(parsedExtraHeaders).filter(
+      (entry) => typeof entry[1] === "string" || Array.isArray(entry[1]) && entry[1].every((item) => typeof item === "string")
+    )
+  ) : {};
+  const googlePlay = env("APKPURE_GOOGLE_PLAY", "");
   return {
-    ...headers,
-    "Ual-Access-Signature": sig,
-    "Ual-Access-Nonce": nonce,
-    "Ual-Access-Timestamp": ts,
-    "Content-Type": "application/json; charset=utf-8"
+    "User-Agent": MOBILE_CONFIG.userAgent,
+    "X-Auth-Key": MOBILE_CONFIG.authKey,
+    "X-Country": env("APKPURE_COUNTRY", "US"),
+    "X-Aid": env("APKPURE_AID", "com.apkpure.aegon"),
+    "X-Flavor": env("APKPURE_FLAVOR", "advertisingArmallNativeCrash"),
+    "X-Cv": env("APKPURE_VERSION_CODE", "3207917"),
+    "X-Sv": env("APKPURE_ANDROID_SDK", "33"),
+    "X-Qimei": env("APKPURE_QIMEI", ""),
+    "X-Abis": ["x86_64", "arm64-v8a", "x86", "armeabi-v7a", "armeabi"],
+    "X-Captcha-Code": env("APKPURE_CAPTCHA_CODE", ""),
+    ...googlePlay ? { "X-Gp": googlePlay } : {},
+    ...path.includes("comment/detail") ? { "X-Imei": env("APKPURE_IMEI", "") } : {},
+    ...extraHeaders
   };
+}
+function signatureHex(body, timestamp, nonce) {
+  const digest = (0, import_node_crypto2.createHash)("md5").update(body).update(timestamp, "utf8").update(MOBILE_CONFIG.signSecret, "utf8").update(nonce, "utf8").digest("hex");
+  return BigInt(`0x${digest}`).toString(16);
+}
+function signBody(headers, body, method = "POST", contentType) {
+  const ts = Date.now().toString();
+  const nonce = String(Math.floor(1e7 + Math.random() * 9e7));
+  const normalizedMethod = method.toUpperCase();
+  const payload = body ?? "";
+  const signature = normalizedMethod === "GET" ? "" : signatureHex(payload, ts, nonce);
+  const result = {
+    ...headers,
+    "Ual-Access-Signature": signature,
+    "Ual-Access-Nonce": nonce,
+    "Ual-Access-Timestamp": ts
+  };
+  if (normalizedMethod !== "GET") {
+    result["Content-Type"] = contentType ?? (Buffer.isBuffer(payload) ? "application/octet-stream" : "application/json; charset=utf-8");
+  } else {
+    delete result["Content-Type"];
+  }
+  return result;
 }
 
 // src/client/mobile-transport.ts
@@ -186,17 +259,30 @@ var import_node_path2 = require("path");
 var import_node_fs2 = require("fs");
 var execFileP = (0, import_node_util.promisify)(import_node_child_process.execFile);
 var PYTHON = String.raw`
-import io, json, os, sys
+import base64, io, json, os, sys
 from curl_cffi import Curl, CurlInfo, CurlOpt
 url = sys.argv[1]
 out_file = sys.argv[2]
 c = Curl()
 c.setopt(CurlOpt.URL, url.encode())
+c.setopt(CurlOpt.CUSTOMREQUEST, os.environ.get("APK_METHOD", "GET").encode())
 c.setopt(CurlOpt.IMPERSONATE, os.environ.get("APK_IMPERSONATE", "chrome136").encode())
 c.setopt(CurlOpt.TIMEOUT, int(os.environ.get("APK_TIMEOUT", "30")))
 c.setopt(CurlOpt.ACCEPT_ENCODING, b"")
 headers = json.loads(os.environ.get("APK_HEADERS", "{}"))
-c.setopt(CurlOpt.HTTPHEADER, [f"{k}: {v}".encode() for k, v in headers.items()])
+c.setopt(CurlOpt.HTTPHEADER, [
+    f"{k}: {value}".encode()
+    for k, values in headers.items()
+    for value in (values if isinstance(values, list) else [values])
+])
+body_b64 = os.environ.get("APK_BODY_B64", "")
+if body_b64:
+    body = base64.b64decode(body_b64)
+    c.setopt(CurlOpt.POSTFIELDS, body)
+    try:
+        c.setopt(CurlOpt.POSTFIELDSIZE, len(body))
+    except Exception:
+        pass
 resolve = json.loads(os.environ.get("APK_RESOLVE", "[]"))
 if resolve:
     c.setopt(CurlOpt.RESOLVE, [x.encode() for x in resolve])
@@ -213,20 +299,39 @@ print(json.dumps({"status": int(c.getinfo(CurlInfo.RESPONSE_CODE))}))
 function resolveEntries(host, ips) {
   return ips.map((ip) => `${host}:443:${ip}`);
 }
+var TRANSPORT_RETRIES = 2;
+var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function mobileRequest(url, options = {}) {
+  const attempts = TRANSPORT_RETRIES + 1;
+  let lastError;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    try {
+      return await mobileRequestOnce(url, options);
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error(String(err));
+      if (attempt === attempts - 1) break;
+      await sleep(400 * (attempt + 1) + Math.floor(Math.random() * 300));
+    }
+  }
+  throw lastError ?? new Error("Mobile API request failed");
+}
+async function mobileRequestOnce(url, options = {}) {
   const dir = (0, import_node_fs2.mkdtempSync)((0, import_node_path2.join)((0, import_node_os2.tmpdir)(), "apkpure-mobile-"));
   const output = (0, import_node_path2.join)(dir, "response.bin");
   try {
-    const env = {
+    const body = options.body === void 0 ? void 0 : Buffer.isBuffer(options.body) ? options.body : Buffer.from(options.body, "utf8");
+    const env2 = {
       ...process.env,
       APK_HEADERS: JSON.stringify(options.headers ?? {}),
       APK_IMPERSONATE: process.env.APKPURE_IMPERSONATE_TARGET || "chrome136",
+      APK_METHOD: (options.method ?? "GET").toUpperCase(),
       APK_TIMEOUT: String(Math.ceil((options.timeout ?? 3e4) / 1e3)),
       APK_RESOLVE: JSON.stringify(options.resolve ?? []),
+      APK_BODY_B64: body?.toString("base64") ?? "",
       ...options.proxy ? { APK_PROXY: options.proxy } : {}
     };
     const { stdout } = await execFileP("python3", ["-c", PYTHON, url, output], {
-      env,
+      env: env2,
       timeout: (options.timeout ?? 3e4) + 5e3,
       maxBuffer: 1024 * 1024
     });
@@ -273,53 +378,1561 @@ except Exception:
   }
 }
 
+// src/utils/protobuf.ts
+function asBigInt(value) {
+  return typeof value === "bigint" ? value : BigInt(value);
+}
+function encodeVarint(value) {
+  let remaining = asBigInt(value);
+  if (remaining < 0n) remaining = BigInt.asUintN(64, remaining);
+  const output = [];
+  do {
+    let byte = Number(remaining & 0x7fn);
+    remaining >>= 7n;
+    if (remaining) byte |= 128;
+    output.push(byte);
+  } while (remaining);
+  return Buffer.from(output);
+}
+function fieldKey(number, wireType) {
+  return encodeVarint(BigInt(number) << 3n | BigInt(wireType));
+}
+function stringField(number, value) {
+  const bytes = Buffer.from(value, "utf8");
+  return Buffer.concat([fieldKey(number, 2), encodeVarint(bytes.length), bytes]);
+}
+function varintField(number, value) {
+  return Buffer.concat([fieldKey(number, 0), encodeVarint(value)]);
+}
+function boolField(number, value) {
+  return varintField(number, value ? 1 : 0);
+}
+function encodeGetAppDetailRequest(request) {
+  const fields = [stringField(1, request.packageName)];
+  if (request.page) fields.push(stringField(2, request.page));
+  for (const packageName of request.filterPackageNames ?? []) {
+    fields.push(stringField(3, packageName));
+  }
+  if (request.ad !== void 0) fields.push(boolField(5, request.ad));
+  if (request.adSourceType !== void 0) {
+    fields.push(varintField(6, request.adSourceType));
+  }
+  if (request.hasInstalledVersionCode !== void 0) {
+    fields.push(varintField(7, request.hasInstalledVersionCode));
+  }
+  if (request.action) fields.push(stringField(8, request.action));
+  if (request.arg) fields.push(stringField(9, request.arg));
+  return Buffer.concat(fields);
+}
+function encodeBatchGetAppDetailRequest(packageNames) {
+  return Buffer.concat(packageNames.map((packageName) => stringField(1, packageName)));
+}
+function encodePullUpgradeConfigRequest(request = {}) {
+  const fields = [];
+  if (request.data !== void 0 && request.data !== 0) {
+    if (!Number.isInteger(request.data) || request.data < 0 || request.data > 4) {
+      throw new Error("pull_upgrade_config.data must be an integer from 0 through 4");
+    }
+    fields.push(varintField(1, request.data));
+  }
+  if (request.md5) fields.push(stringField(2, request.md5));
+  return Buffer.concat(fields);
+}
+function readVarint(bytes, start) {
+  let value = 0n;
+  let shift = 0n;
+  let index = start;
+  while (index < bytes.length) {
+    const byte = bytes[index++];
+    value |= BigInt(byte & 127) << shift;
+    if ((byte & 128) === 0) return { value, next: index };
+    shift += 7n;
+    if (shift > 70n) throw new Error("Invalid protobuf varint");
+  }
+  throw new Error("Truncated protobuf varint");
+}
+function readProtoFields(input) {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  const fields = [];
+  let index = 0;
+  while (index < bytes.length) {
+    const key = readVarint(bytes, index);
+    index = key.next;
+    const number = Number(key.value >> 3n);
+    const wireType = Number(key.value & 7n);
+    if (!number) throw new Error("Invalid protobuf field number");
+    if (wireType === 0) {
+      const value = readVarint(bytes, index);
+      index = value.next;
+      fields.push({ number, wireType, value: value.value });
+    } else if (wireType === 1) {
+      if (index + 8 > bytes.length) throw new Error("Truncated protobuf fixed64");
+      fields.push({ number, wireType, value: Buffer.from(bytes.slice(index, index + 8)) });
+      index += 8;
+    } else if (wireType === 2) {
+      const length = readVarint(bytes, index);
+      index = length.next;
+      const end = index + Number(length.value);
+      if (!Number.isSafeInteger(end) || end > bytes.length) {
+        throw new Error("Truncated protobuf bytes field");
+      }
+      fields.push({ number, wireType, value: Buffer.from(bytes.slice(index, end)) });
+      index = end;
+    } else if (wireType === 5) {
+      if (index + 4 > bytes.length) throw new Error("Truncated protobuf fixed32");
+      fields.push({ number, wireType, value: Buffer.from(bytes.slice(index, index + 4)) });
+      index += 4;
+    } else {
+      throw new Error(`Unsupported protobuf wire type ${wireType}`);
+    }
+  }
+  return fields;
+}
+function bytesToString(value) {
+  return Buffer.isBuffer(value) ? value.toString("utf8") : void 0;
+}
+function first(fields, number) {
+  return fields.find((field) => field.number === number);
+}
+function all(fields, number) {
+  return fields.filter((field) => field.number === number);
+}
+function stringValue(fields, number) {
+  const field = first(fields, number);
+  return field ? bytesToString(field.value) : void 0;
+}
+function stringValues(fields, number) {
+  return all(fields, number).map((field) => bytesToString(field.value)).filter((value) => value !== void 0);
+}
+function numberValue(fields, number) {
+  const field = first(fields, number);
+  if (!field) return void 0;
+  if (field.wireType === 0 && typeof field.value === "bigint") {
+    const value = Number(field.value);
+    return Number.isSafeInteger(value) ? value : void 0;
+  }
+  if (field.wireType === 1 && Buffer.isBuffer(field.value)) {
+    return field.value.readDoubleLE(0);
+  }
+  if (field.wireType === 5 && Buffer.isBuffer(field.value)) {
+    return field.value.readFloatLE(0);
+  }
+  return void 0;
+}
+function booleanValue(fields, number) {
+  const value = numberValue(fields, number);
+  return value === void 0 ? void 0 : value !== 0;
+}
+function imageInfo(input) {
+  const fields = readProtoFields(input);
+  return {
+    url: stringValue(fields, 1),
+    height: numberValue(fields, 2),
+    width: numberValue(fields, 3)
+  };
+}
+function bannerImage(input) {
+  const fields = readProtoFields(input);
+  const original = first(fields, 2);
+  const thumbnail = first(fields, 1);
+  const originalUrl = original && Buffer.isBuffer(original.value) ? imageInfo(original.value).url : void 0;
+  const thumbnailUrl = thumbnail && Buffer.isBuffer(thumbnail.value) ? imageInfo(thumbnail.value).url : void 0;
+  return originalUrl || thumbnailUrl;
+}
+function assetInfo(input) {
+  const fields = readProtoFields(input);
+  const asset = {};
+  const map = [
+    [1, "expiry_date"],
+    [2, "name"],
+    [3, "sha1"],
+    [6, "torrent_url"],
+    [8, "type"],
+    [9, "url"],
+    [10, "url_seed"],
+    [14, "cp_type"],
+    [15, "cp_url"],
+    [16, "cp_package_name"],
+    [17, "security_info"],
+    [18, "no_security_info"],
+    [20, "install_failure_guide_info"],
+    [21, "file_sha256"]
+  ];
+  for (const [number, key] of map) {
+    const value = stringValue(fields, number);
+    if (value !== void 0) asset[key] = value;
+  }
+  const size = numberValue(fields, 4);
+  if (size !== void 0) asset.size = size;
+  const threadCount = numberValue(fields, 5);
+  if (threadCount !== void 0) asset.thread_count = threadCount;
+  const expireData = numberValue(fields, 12);
+  if (expireData !== void 0) asset.expire_data = expireData;
+  const firstDownloadAutoOpen = booleanValue(fields, 13);
+  if (firstDownloadAutoOpen !== void 0) asset.first_download_auto_open = firstDownloadAutoOpen;
+  const isSecurity = booleanValue(fields, 19);
+  if (isSecurity !== void 0) asset.is_security = isSecurity;
+  const urls = stringValues(fields, 11);
+  if (urls.length) asset.urls = urls;
+  const trackers = stringValues(fields, 7);
+  if (trackers.length) asset.trackers = trackers;
+  return asset;
+}
+function mapEntry(input) {
+  const fields = readProtoFields(input);
+  return { key: stringValue(fields, 1), value: stringValue(fields, 2) };
+}
+function decodeAppDetailInfo(input) {
+  const fields = readProtoFields(input);
+  const detail = {
+    title: stringValue(fields, 1) ?? "",
+    package_name: stringValue(fields, 4) ?? "",
+    version_name: stringValue(fields, 6) ?? ""
+  };
+  const directVersionCode = stringValue(fields, 5);
+  if (directVersionCode !== void 0 && directVersionCode !== "") {
+    const value = Number(directVersionCode);
+    if (Number.isFinite(value)) detail.version_code = value;
+  }
+  const stringMap = [
+    [3, "icon_url"],
+    [9, "description"],
+    [10, "description_short"],
+    [11, "whatsnew"],
+    [13, "developer"],
+    [31, "category"],
+    [36, "update_date"],
+    [87, "real_package_name"],
+    [88, "sdk_version"],
+    [89, "target_sdk_version"],
+    [90, "mod_url"]
+  ];
+  for (const [number, key] of stringMap) {
+    const value = stringValue(fields, number);
+    if (value !== void 0) detail[key] = value;
+  }
+  const asset = first(fields, 24);
+  if (asset && Buffer.isBuffer(asset.value)) {
+    detail.asset = assetInfo(asset.value);
+  }
+  const screenshots = all(fields, 25).map((field) => Buffer.isBuffer(field.value) ? bannerImage(field.value) : void 0).filter((value) => Boolean(value));
+  if (screenshots.length) detail.screenshots = screenshots;
+  const icon = first(fields, 27);
+  if (!detail.icon_url && icon && Buffer.isBuffer(icon.value)) {
+    detail.icon_url = bannerImage(icon.value);
+  }
+  if (detail.asset && typeof detail.asset.size === "number") detail.size = detail.asset.size;
+  const nativeCode = stringValues(fields, 75);
+  if (nativeCode.length) detail.native_code = nativeCode;
+  const isApks = booleanValue(fields, 70);
+  if (isApks !== void 0) detail.is_a_p_ks = isApks;
+  const isFree = booleanValue(fields, 45);
+  if (isFree !== void 0) detail.is_free = isFree;
+  const sdkVersion = detail.sdk_version || detail.target_sdk_version;
+  if (sdkVersion) detail.requires_android = sdkVersion;
+  const extras = {};
+  for (const field of all(fields, 91)) {
+    if (!Buffer.isBuffer(field.value)) continue;
+    const entry = mapEntry(field.value);
+    if (entry.key !== void 0 && entry.value !== void 0) extras[entry.key] = entry.value;
+  }
+  if (Object.keys(extras).length) detail.extras = extras;
+  return detail;
+}
+function decodeGetAppDetailResponse(input) {
+  const fields = readProtoFields(input);
+  const result = {};
+  const retcode = numberValue(fields, 1);
+  if (retcode !== void 0) result.retcode = retcode;
+  const errmsg = stringValue(fields, 2);
+  if (errmsg !== void 0) result.errmsg = errmsg;
+  const detail = first(fields, 3);
+  if (detail && Buffer.isBuffer(detail.value)) result.app_detail = decodeAppDetailInfo(detail.value);
+  return result;
+}
+
 // src/client/mobile-client.ts
+var MOBILE_ACCOUNT_BASE = "https://api.pureapk.com/m/v3";
+var pinnedIpCursor = 0;
+var MOBILE_UPDATE_CONFIG_URL = "https://api.pureapk.com/pure-api/config/auto_update";
+var MOBILE_TRACKING_URL = "https://t.apkpure.net/api/tracking?type=android";
+var MOBILE_ANDROID_ROUTES = [
+  ["acommunity_boost", "POST", "acommunityBoost"],
+  ["acommunity_game_boost_heart_beat", "POST", "acommunityGameBoostHeartBeat"],
+  ["acommunity_get_boost_game_list", "POST", "acommunityGetBoostGameList"],
+  ["add_installed_apk", "POST", "addInstalledApk"],
+  ["aigc_create_task", "POST", "aigcCreateTask"],
+  ["aigc_del_my_work", "POST", "aigcDelMyWork"],
+  ["aigc_del_role", "POST", "aigcDelRole"],
+  ["aigc_report_popup", "POST", "aigcReportPopup"],
+  ["aigc_template_list", "POST", "aigcTemplateList"],
+  ["aigc_update_role", "POST", "aigcUpdateRole"],
+  ["app_manage_recommend", "POST", "appManageRecommend"],
+  ["batch_get_app_detail", "POST", "batchGetAppDetail"],
+  ["batch_get_game_info", "GET", "batchGetGameInfo"],
+  ["bind_game_account", "POST", "bindGameAccount"],
+  ["cancel_receive_kol", "POST", "cancelReceiveKol"],
+  ["chat_robot_chat", "POST", "chatRobotChat"],
+  ["del_installed_apk", "POST", "delInstalledApk"],
+  ["dislike_queue_game", "GET", "dislikeQueueGame"],
+  ["event_upload", "POST", "eventUpload"],
+  ["event_upload_v2", "POST", "eventUploadV2"],
+  ["exit_popup_recommend", "POST", "exitPopupRecommend"],
+  ["game_video", "GET", "gameVideo"],
+  ["get_all_module_data", "POST", "getAllModuleData"],
+  ["get_all_tabs", "POST", "getAllTabs"],
+  ["get_apk_auto_open_cfg", "GET", "getApkAutoOpenCfg"],
+  ["get_app_category", "GET", "getAppCategory"],
+  ["get_app_detail", "POST", "getAppDetail"],
+  ["get_app_developer", "GET", "getAppDeveloper"],
+  ["get_app_events", "POST", "getAppEvents"],
+  ["get_app_his_version", "GET", "getAppHisVersion"],
+  ["get_app_list_about_tag", "GET", "getAppListAboutTag"],
+  ["get_app_recommend", "GET", "getAppRecommend"],
+  ["get_app_relate", "POST", "getAppRelate"],
+  ["get_app_similar", "GET", "getAppSimilar"],
+  ["get_banner", "POST", "getBanner"],
+  ["get_banner_slot_country", "GET", "getBannerSlotCountry"],
+  ["get_boost_game_list", "POST", "getBoostGameList"],
+  ["get_cfg", "POST", "getCfg"],
+  ["get_clean_ad", "POST", "getCleanAd"],
+  ["get_clean_limit", "POST", "getCleanLimit"],
+  ["get_country_info", "POST", "getCountryInfo"],
+  ["get_exp_info", "POST", "getExpInfo"],
+  ["get_game_popup", "POST", "getGamePopup"],
+  ["get_homepage_custom_new", "GET", "getHomepageCustomNew"],
+  ["get_market_ad_icon", "POST", "getMarketAdIcon"],
+  ["get_market_category", "GET", "getMarketCategory"],
+  ["get_market_custom_new", "POST", "getMarketCustomNew"],
+  ["get_market_rank", "GET", "getMarketRank"],
+  ["get_me_rcm", "POST", "getMeRcm"],
+  ["get_mod_card", "GET", "getModCard"],
+  ["get_open_window", "POST", "getOpenWindow"],
+  ["get_page_ad_popup", "POST", "getPageAdPopup"],
+  ["get_recommend_install_apps", "POST", "getRecommendInstallApps"],
+  ["get_reddot_config", "POST", "getReddotConfig"],
+  ["get_search_hot_words", "POST", "getSearchHotWords"],
+  ["get_search_noresult_recommend_app", "POST", "getSearchNoresultRecommendApp"],
+  ["get_smart_card", "GET", "getSmartCard"],
+  ["get_task_list", "POST", "getTaskList"],
+  ["get_telegram_enter_card", "POST", "getTelegramEnterCard"],
+  ["get_third_tab", "POST", "getThirdTab"],
+  ["get_tool_display_config", "POST", "getToolDisplayConfig"],
+  ["get_top", "GET", "getTop"],
+  ["get_top_developer_list", "GET", "getTopDeveloperList"],
+  ["get_topic_list", "GET", "getTopicList"],
+  ["get_topics", "GET", "getTopics"],
+  ["get_upcoming_card", "POST", "getUpcomingCard"],
+  ["get_update_page_ad", "POST", "getUpdatePageAd"],
+  ["get_user_exp_info", "POST", "getUserExpInfo"],
+  ["get_vl_page", "POST", "getVlPage"],
+  ["get_welfare_enter_info", "POST", "getWelfareEnterInfo"],
+  ["hot_search_24_hour_new", "POST", "hotSearch24HourNew"],
+  ["ius_get_update", "POST", "iusGetUpdate"],
+  ["ius_report_update", "POST", "iusReportUpdate"],
+  ["multi_add_installed_apk", "POST", "multiAddInstalledApk"],
+  ["online_installed_page", "POST", "onlineInstalledPage"],
+  ["open_screen", "POST", "openScreen"],
+  ["other_also_search", "GET", "otherAlsoSearch"],
+  ["projecta_pendant", "POST", "projectaPendant"],
+  ["pull_queue_all_labels", "POST", "pullQueueAllLabels"],
+  ["pull_queue_entrance", "POST", "pullQueueEntrance"],
+  ["pull_queue_games", "GET", "pullQueueGames"],
+  ["pull_upgrade_config", "POST", "pullUpgradeConfig"],
+  ["pull_upgrade_config_v2", "POST", "pullUpgradeConfigV2"],
+  ["pull_upgrade_style", "POST", "pullUpgradeStyle"],
+  ["push_svr_pull_info", "POST", "pushSvrPullInfo"],
+  ["push_svr_token_qimei_sub", "POST", "pushSvrTokenQimeiSub"],
+  ["receive_kol", "POST", "receiveKol"],
+  ["report", "POST", "report"],
+  ["report_clean", "POST", "reportClean"],
+  ["search_hint", "POST", "searchHint"],
+  ["search_query_new", "GET", "searchQueryNew"],
+  ["search_user", "GET", "searchUser"],
+  ["select_queue_labels", "POST", "selectQueueLabels"],
+  ["send_email_2_developer", "POST", "sendEmail2Developer"],
+  ["suggestion", "POST", "suggestion"],
+  ["sync_download_history", "POST", "syncDownloadHistory"],
+  ["topic_video", "GET", "topicVideo"],
+  ["trigger", "POST", "trigger"],
+  ["trigger_crawler_task", "POST", "triggerCrawlerTask"],
+  ["user_guidance", "POST", "userGuidance"],
+  ["you_may_also_like", "POST", "youMayAlsoLike"],
+  // These are present in the same APK but are assembled through a different
+  // request helper, so they do not appear in the f42993d command field scan.
+  ["check_need_report", "POST", "checkNeedReport"],
+  ["chat_robot_pendant", "POST", "chatRobotPendant"],
+  ["get_app_update", "POST", "getAppUpdate"],
+  ["get_game_booster_tip", "POST", "getGameBoosterTip"],
+  ["get_rainbow_config", "POST", "getRainbowConfig"],
+  ["get_third_active_tab", "POST", "getThirdActiveTab"],
+  ["get_topic_app_banner_list", "GET", "getTopicAppBannerList"]
+].map(([command, method, methodName]) => ({ command, method, methodName }));
+var MOBILE_LEGACY_ROUTES = [
+  ["app/app_manager_source_config", "POST", "legacyAppManagerSourceConfig"],
+  ["app/detail", "GET", "legacyAppDetail"],
+  ["app/edit_app_tag", "POST", "legacyAppEditTag"],
+  ["app/get_followed", "GET", "legacyAppGetFollowed"],
+  ["app/get_my_tag", "GET", "legacyAppGetMyTag"],
+  ["app/multiple_pre_register", "POST", "legacyAppMultiplePreRegister"],
+  ["app/pre_register", "POST", "legacyAppPreRegister"],
+  ["app/pre_register_history", "GET", "legacyAppPreRegisterHistory"],
+  ["app/release_app_dialog", "GET", "legacyAppReleaseAppDialog"],
+  ["app/request_update", "POST", "legacyAppRequestUpdate"],
+  ["app/tag_auto_complete", "GET", "legacyAppTagAutoComplete"],
+  ["app/update", "POST", "legacyAppUpdate"],
+  ["captcha", "GET", "legacyCaptcha"],
+  ["check_update", "GET", "legacyCheckUpdate"],
+  ["cms/ai_headline", "GET", "legacyCmsAiHeadline"],
+  ["cms/hot_hashtags", "GET", "legacyCmsHotHashtags"],
+  ["cms/init", "GET", "legacyCmsInit"],
+  ["cms/notify", "GET", "legacyCmsNotify"],
+  ["cms/open_config", "GET", "legacyCmsOpenConfig"],
+  ["cms/search_hashtag", "GET", "legacyCmsSearchHashtag"],
+  ["cms/search_user", "GET", "legacyCmsSearchUser"],
+  ["cms/get_third_tab", "GET", "legacyCmsGetThirdTab"],
+  ["cms/topic", "GET", "legacyCmsTopic"],
+  ["comment/cancel_collect_app", "POST", "legacyCommentCancelCollectApp"],
+  ["comment/cancel_collect_comment", "POST", "legacyCommentCancelCollectComment"],
+  ["comment/cancel_follow_app", "POST", "legacyCommentCancelFollowApp"],
+  ["comment/children", "GET", "legacyCommentChildren"],
+  ["comment/collect_app", "POST", "legacyCommentCollectApp"],
+  ["comment/collect_comment", "POST", "legacyCommentCollectComment"],
+  ["comment/collected_app", "GET", "legacyCommentCollectedApp"],
+  ["comment/collected_comment", "GET", "legacyCommentCollectedComment"],
+  ["comment/collected_hashtag", "GET", "legacyCommentCollectedHashtag"],
+  ["comment/comment_cancel", "POST", "legacyCommentCancel"],
+  ["comment/comment_list", "GET", "legacyCommentList"],
+  ["comment/comment_sup", "POST", "legacyCommentSup"],
+  ["comment/detail", "GET", "legacyCommentDetail"],
+  ["comment/follow_app", "POST", "legacyCommentFollowApp"],
+  ["comment/follow_hashtag", "POST", "legacyCommentFollowHashtag"],
+  ["comment/get_s3_config", "GET", "legacyCommentGetS3Config"],
+  ["comment/hashtag_detail", "GET", "legacyCommentHashtagDetail"],
+  ["comment/notify_comment", "GET", "legacyCommentNotifyComment"],
+  ["comment/refered", "GET", "legacyCommentRefered"],
+  ["comment/submit", "POST", "legacyCommentSubmit"],
+  ["comment/edit_comment", "POST", "legacyCommentEditComment"],
+  ["comment/update_headline_comment", "POST", "legacyCommentUpdateHeadlineComment"],
+  ["comment/upload_tube", "POST", "legacyCommentUploadTube"],
+  ["comment/user_comment", "GET", "legacyCommentUserComment"],
+  ["comment/user_reply", "GET", "legacyCommentUserReply"],
+  ["comment/vote", "POST", "legacyCommentVote"],
+  ["comment/vote_cancel", "POST", "legacyCommentVoteCancel"],
+  ["config/base_async", "POST", "legacyConfigBaseAsync"],
+  ["page/developer-badge.html", "GET", "legacyDeveloperBadge"],
+  ["save_device", "GET", "legacySaveDevice"],
+  ["user/bind_social", "POST", "legacyUserBindSocial"],
+  ["user/cancel_follow", "POST", "legacyUserCancelFollow"],
+  ["user/cancellation_account", "POST", "legacyUserCancellationAccount"],
+  ["user/clear_history_hashtag", "POST", "legacyUserClearHistoryHashtag"],
+  ["user/edit_password", "POST", "legacyUserEditPassword"],
+  ["user/edit_password_by_email", "POST", "legacyUserEditPasswordByEmail"],
+  ["user/edit_user_info", "POST", "legacyUserEditUserInfo"],
+  ["user/follow", "POST", "legacyUserFollow"],
+  ["user/get_followed", "GET", "legacyUserGetFollowed"],
+  ["user/get_user_tag", "GET", "legacyUserGetUserTag"],
+  ["user/info", "GET", "legacyUserInfo"],
+  ["user/login", "POST", "legacyUserLogin"],
+  ["user/login_social", "POST", "legacyUserLoginSocial"],
+  ["user/logout", "POST", "legacyUserLogout"],
+  ["user/notify_list", "GET", "legacyUserNotifyList"],
+  ["user/notify_modify", "POST", "legacyUserNotifyModify"],
+  ["user/notify_token", "POST", "legacyUserNotifyToken"],
+  ["user/register", "POST", "legacyUserRegister"],
+  ["user/send_verify_email", "POST", "legacyUserSendVerifyEmail"],
+  ["user/upload_personal_data", "POST", "legacyUserUploadPersonalData"],
+  ["user/verify_email", "POST", "legacyUserVerifyEmail"],
+  ["user/verify_email_for_pwd", "POST", "legacyUserVerifyEmailForPwd"],
+  ["cms/app_category", "GET", "legacyCmsAppCategory"],
+  ["cms/app_developer", "GET", "legacyCmsAppDeveloper"],
+  ["cms/app_recommend", "GET", "legacyCmsAppRecommend"],
+  ["cms/app_similar", "GET", "legacyCmsAppSimilar"],
+  ["cms/app_version", "GET", "legacyCmsAppVersion"],
+  ["cms/category_all", "GET", "legacyCmsCategoryAll"],
+  ["cms/comment/refered", "GET", "legacyCmsCommentRefered"],
+  ["cms/comment_news", "GET", "legacyCmsCommentNews"],
+  ["cms/comment_tube", "GET", "legacyCmsCommentTube"],
+  ["cms/custom_page", "GET", "legacyCmsCustomPage"],
+  ["cms/top", "GET", "legacyCmsTop"],
+  ["cms/top_developer_list", "GET", "legacyCmsTopDeveloperList"],
+  ["cms/topic_app_banner_list", "GET", "legacyCmsTopicAppBannerList"],
+  ["cms/topic_list", "GET", "legacyCmsTopicList"],
+  ["cms/tops", "GET", "legacyCmsTops"],
+  ["cms/search_query", "GET", "legacyCmsSearchQuery"],
+  ["config/app/", "GET", "legacyConfigApp"],
+  ["user/edit_user_avatar", "POST", "legacyUserEditUserAvatar"],
+  ["user/get_fans", "GET", "legacyUserGetFans"]
+].map(([path, method, methodName]) => ({ path, method, methodName }));
+var MOBILE_ACCOUNT_ROUTES = MOBILE_LEGACY_ROUTES;
+var MOBILE_VERSION_CODE = 3207917;
+function queryString(query) {
+  if (!query) return "";
+  const params = new URLSearchParams();
+  for (const [key, value2] of Object.entries(query)) {
+    if (value2 === void 0 || value2 === null) continue;
+    params.set(key, String(value2));
+  }
+  const value = params.toString();
+  return value ? `?${value}` : "";
+}
+function asBodyBuffer(body) {
+  if (Buffer.isBuffer(body)) return body;
+  if (body instanceof Uint8Array) return Buffer.from(body);
+  if (typeof body === "string") return body;
+  return JSON.stringify(body ?? {});
+}
+function quoteMultipart(value) {
+  return value.replace(/["\r\n]/g, "_");
+}
+function encodeMultipart(parts) {
+  const boundary = `----APKPureSDK${(0, import_node_crypto3.randomUUID)().replace(/-/g, "")}`;
+  const chunks = [];
+  for (const part of parts) {
+    const disposition = `Content-Disposition: form-data; name="${quoteMultipart(part.name)}"` + (part.filename === void 0 ? "" : `; filename="${quoteMultipart(part.filename)}"`);
+    chunks.push(Buffer.from(`--${boundary}\r
+${disposition}\r
+`, "utf8"));
+    if (part.contentType) chunks.push(Buffer.from(`Content-Type: ${part.contentType}\r
+`, "utf8"));
+    chunks.push(Buffer.from("\r\n", "utf8"));
+    chunks.push(typeof part.data === "string" ? Buffer.from(part.data, "utf8") : Buffer.from(part.data));
+    chunks.push(Buffer.from("\r\n", "utf8"));
+  }
+  chunks.push(Buffer.from(`--${boundary}--\r
+`, "utf8"));
+  return {
+    body: Buffer.concat(chunks),
+    contentType: `multipart/form-data; boundary=${boundary}`
+  };
+}
+function trimJson(text) {
+  return text.replace(/^\uFEFF/, "").trim();
+}
+function inferProtocol(options) {
+  if (options.protocol) return options.protocol;
+  const base = (options.baseUrl ?? MOBILE_CONFIG.apiBase).replace(/\/$/, "");
+  return base === MOBILE_ACCOUNT_BASE ? "server-protobuf" : "client-channel";
+}
+function routeMethod(command, protocol, body, hasMultipart = false) {
+  const path = command.replace(/^\/+/, "");
+  if (protocol === "server-protobuf") {
+    return MOBILE_LEGACY_ROUTES.find((route) => route.path === path)?.method ?? (body === void 0 && !hasMultipart ? "GET" : "POST");
+  }
+  if (protocol === "plain") return body === void 0 && !hasMultipart ? "GET" : "POST";
+  return MOBILE_ANDROID_ROUTES.find((route) => route.command === path)?.method ?? "POST";
+}
+function stringHeaders(headers) {
+  return Object.fromEntries(
+    Object.entries(headers).map(([key, value]) => [
+      key,
+      Array.isArray(value) ? value.join(", ") : value
+    ])
+  );
+}
 var MobileClient = class {
   headers;
   timeout;
   proxy;
+  locale;
   constructor(config) {
     this.headers = makeMobileHeaders();
     this.timeout = config?.timeout ?? DEFAULT_CONFIG.timeout;
     this.proxy = config?.proxy ?? DEFAULT_CONFIG.proxy;
+    this.locale = config?.locale ?? DEFAULT_CONFIG.locale;
   }
-  async request(url, query, body) {
-    const qs = "?" + Object.entries(query).map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`).join("&");
-    const bodyStr = JSON.stringify(body);
-    const signed = signBody({ ...this.headers }, bodyStr);
-    const hosts = (process.env.APKPURE_MOBILE_RESOLVE || "").split(",").filter(Boolean);
-    let ips = [...hosts];
-    if (!ips.length) {
-      const host = new URL(url).hostname;
-      ips = await resolveViaDoh(host);
+  buildUrl(command, options) {
+    const base = (options.baseUrl ?? MOBILE_CONFIG.apiBase).replace(/\/$/, "");
+    const path = command.replace(/^\//, "");
+    return `${base}/${path}${queryString(options.query)}`;
+  }
+  async resolveFor(url) {
+    const configured = (process.env.APKPURE_MOBILE_RESOLVE ?? "").split(",").map((value) => value.trim()).filter(Boolean);
+    const host = new URL(url).hostname;
+    const ips = configured.length ? configured : await resolveViaDoh(host);
+    if (!ips.length) return [];
+    const entries = resolveEntries(host, ips);
+    const offset = pinnedIpCursor++ % ips.length;
+    const rotated = [...entries.slice(offset), ...entries.slice(0, offset)];
+    return rotated;
+  }
+  async requestRawWithUrl(url, options = {}) {
+    const protocol = inferProtocol(options);
+    const method = (options.method ?? routeMethod("", protocol, options.body, Boolean(options.multipart))).toUpperCase();
+    const hasBody = method !== "GET";
+    if (options.multipart && !hasBody) {
+      throw new Error("Multipart requests must use an HTTP method with a request body");
     }
-    const resolve = ips.length ? resolveEntries(url.replace(/^https?:\/\//, "").split("/")[0], ips) : [];
-    const resp = await mobileRequest(url + qs, {
-      headers: { ...signed, Accept: "application/json" },
+    const multipart = options.multipart ? encodeMultipart(options.multipart) : void 0;
+    const body = hasBody ? multipart?.body ?? asBodyBuffer(options.body) : void 0;
+    const baseHeaders = protocol === "server-protobuf" ? makeLegacyMobileHeaders(new URL(url).pathname) : protocol === "client-channel" ? { ...this.headers } : {};
+    const mergedHeaders = { ...baseHeaders, ...options.headers ?? {} };
+    let signed;
+    if (protocol === "client-channel") {
+      signed = signBody(
+        stringHeaders(mergedHeaders),
+        body,
+        method,
+        options.contentType ?? multipart?.contentType
+      );
+    } else {
+      signed = {
+        ...mergedHeaders,
+        ...method === "GET" ? {} : {
+          "Content-Type": options.contentType ?? multipart?.contentType ?? (Buffer.isBuffer(body) ? "application/octet-stream" : "application/json; charset=utf-8")
+        }
+      };
+    }
+    if (method === "GET") delete signed["Content-Type"];
+    const resolve = await this.resolveFor(url);
+    const response = await mobileRequest(url, {
+      method,
+      body,
+      headers: {
+        ...signed,
+        Accept: options.responseType === "buffer" ? "application/octet-stream, application/json" : "application/json, application/octet-stream"
+      },
       timeout: this.timeout,
       proxy: this.proxy,
       resolve
     });
-    if (resp.status < 200 || resp.status >= 300) {
-      const detail = resp.body.toString("utf-8").slice(0, 500);
-      throw new Error(`Mobile API returned HTTP ${resp.status}${detail ? `: ${detail}` : ""}`);
+    if (response.status < 200 || response.status >= 300) {
+      const detail = response.body.toString("utf8").slice(0, 500);
+      throw new Error(`Mobile API returned HTTP ${response.status}${detail ? `: ${detail}` : ""}`);
     }
-    const text = resp.body.toString("utf-8");
-    return JSON.parse(text);
+    return response.body;
+  }
+  /** Make a raw Android API request. */
+  async requestRaw(command, options = {}) {
+    const protocol = inferProtocol(options);
+    const method = options.method ?? routeMethod(command, protocol, options.body, Boolean(options.multipart));
+    const requestOptions = { ...options, protocol, method };
+    return this.requestRawWithUrl(this.buildUrl(command, requestOptions), requestOptions);
+  }
+  /** Make a request against an arbitrary Android auxiliary endpoint. */
+  async requestUrlRaw(url, options = {}) {
+    const protocol = options.protocol ?? "plain";
+    const method = options.method ?? routeMethod("", protocol, options.body, Boolean(options.multipart));
+    return this.requestRawWithUrl(url, { ...options, protocol, method });
+  }
+  /** Make an arbitrary auxiliary request and decode its JSON response. */
+  async requestUrl(url, options = {}) {
+    const body = await this.requestUrlRaw(url, options);
+    if (options.responseType === "buffer") return body;
+    const text = trimJson(body.toString("utf8"));
+    if (!text) return {};
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new Error(`Mobile API returned a non-JSON response for ${url}`);
+    }
+  }
+  /** Raw arbitrary-url entry point for dynamic upload/download endpoints. */
+  async legacyRawUrl(url, options = {}) {
+    return this.requestUrlRaw(url, {
+      ...options,
+      protocol: options.protocol ?? "server-protobuf",
+      responseType: "buffer"
+    });
+  }
+  /** Make a named Android API request and decode its JSON response. */
+  async call(command, options = {}) {
+    const body = await this.requestRaw(command, options);
+    if (options.responseType === "buffer") return body;
+    const text = trimJson(body.toString("utf8"));
+    if (!text) return {};
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new Error(`Mobile API returned a non-JSON response for ${command}`);
+    }
+  }
+  /** Make a request against api.pureapk.com/m/v3 (protobuf or JSON routes). */
+  async apiCall(command, options = {}) {
+    return this.legacyCall(command, options);
+  }
+  /** Make a decoded request against the APK's older /m/v3 protocol. */
+  async legacyCall(path, options = {}) {
+    const query = { hl: this.locale, ...options.query ?? {} };
+    const method = options.method ?? routeMethod(path, "server-protobuf", options.body);
+    return this.call(path, {
+      ...options,
+      baseUrl: MOBILE_ACCOUNT_BASE,
+      protocol: "server-protobuf",
+      method,
+      query
+    });
+  }
+  /** Make a raw request against the APK's older /m/v3 protocol. */
+  async legacyRaw(path, options = {}) {
+    const query = { hl: this.locale, ...options.query ?? {} };
+    const method = options.method ?? routeMethod(path, "server-protobuf", options.body);
+    return this.requestRaw(path, {
+      ...options,
+      baseUrl: MOBILE_ACCOUNT_BASE,
+      protocol: "server-protobuf",
+      method,
+      query,
+      responseType: "buffer"
+    });
+  }
+  /** Make a multipart POST using the APK's ServerProtoBufV33 envelope. */
+  async legacyMultipart(path, parts, options = {}) {
+    const query = { hl: this.locale, ...options.query ?? {} };
+    return this.requestRaw(path, {
+      ...options,
+      baseUrl: MOBILE_ACCOUNT_BASE,
+      protocol: "server-protobuf",
+      method: "POST",
+      query,
+      multipart: [...parts],
+      responseType: "buffer"
+    });
+  }
+  /** Decode a multipart response when it is JSON; keep Buffer available via legacyMultipart. */
+  async legacyMultipartCall(path, parts, options = {}) {
+    const body = await this.legacyMultipart(path, parts, options);
+    const text = trimJson(body.toString("utf8"));
+    if (!text) return {};
+    try {
+      return JSON.parse(text);
+    } catch {
+      return body;
+    }
+  }
+  /** Old AegonUpdate endpoint: GET ?project=<name>[\u005f_beta]&isBeta=<bool>. */
+  async autoUpdateConfig(options = {}) {
+    const url = new URL(MOBILE_UPDATE_CONFIG_URL);
+    const project = options.project ?? "aegon";
+    url.searchParams.set("project", options.beta ? `${project}_beta` : project);
+    url.searchParams.set("isBeta", String(Boolean(options.beta)));
+    for (const [key, value] of Object.entries(options.query ?? {})) {
+      if (value !== void 0 && value !== null) url.searchParams.set(key, String(value));
+    }
+    return this.requestUrl(url.toString(), {
+      method: "GET",
+      protocol: "plain",
+      responseType: options.responseType,
+      headers: {
+        "User-Agent": this.headers["User-Agent"],
+        "Accept-Language": this.locale,
+        ...options.headers ?? {}
+      }
+    });
+  }
+  /** Report a download/recommendation event through TrackingReportApi2. */
+  async reportDownloadEvent(event, params = {}, endpoint = MOBILE_TRACKING_URL) {
+    const url = new URL(endpoint);
+    const set = (key, value) => {
+      if (value !== void 0 && value !== null && value !== "") url.searchParams.set(key, String(value));
+    };
+    const flag = (value) => {
+      if (value === void 0 || value === null || value === "") return void 0;
+      if (typeof value === "boolean") return value ? "1" : "0";
+      if (typeof value === "number") return value === 0 ? "0" : "1";
+      return String(value);
+    };
+    set("event_code", event);
+    set("gaid", params.gaid);
+    set("download_id", params.apk_download_id);
+    set("oaid", params.oaid);
+    set("pkgname", params.package_name);
+    set("android_id", params.android_id);
+    set("is_install_vending", flag(params.is_install_vending));
+    set("is_install_gms", flag(params.is_install_gms));
+    set("is_install_gsf", flag(params.is_install_gsf));
+    set("version_code", params.version_code ?? MOBILE_VERSION_CODE);
+    set("is_update_task", flag(params.is_update_task));
+    set("recommend_id", params.recommend_id);
+    set("use_vpn", flag(params.use_vpn));
+    const extInfo = {};
+    for (const key of [
+      "model_type",
+      "position",
+      "small_position",
+      "scene",
+      "module_name",
+      "version_code",
+      "version_name",
+      "installer",
+      "install_time",
+      "is_android_data_exists"
+    ]) {
+      if (params[key] !== void 0) extInfo[key] = params[key];
+    }
+    if (Object.keys(extInfo).length) set("ext_info", JSON.stringify(extInfo));
+    return this.requestUrl(url.toString(), {
+      method: "GET",
+      protocol: "plain",
+      headers: {
+        "Accept-Language": `${this.locale};q=0.9`,
+        "User-Agent": this.headers["User-Agent"]
+      }
+    });
+  }
+  get(command, query = {}) {
+    return this.call(command, { method: "GET", query });
+  }
+  post(command, body = {}) {
+    return this.call(command, { method: "POST", body });
+  }
+  legacyGet(path, query = {}) {
+    return this.legacyCall(path, { method: "GET", query });
+  }
+  legacyPost(path, body = {}) {
+    return this.legacyCall(path, { method: "POST", body });
   }
   async search(query, page = 1) {
-    return this.request(
-      `${MOBILE_CONFIG.apiBase}/search_query_new`,
-      { hl: "en-US", key: query, page: String(page), search_type: "active_search" },
-      {}
-    );
+    return this.get("search_query_new", {
+      hl: this.locale,
+      key: query,
+      searchInputKey: query,
+      sug_pkgnames_str: "",
+      searchType: "active_search",
+      page
+    });
   }
-  async getDetail(packageName) {
-    return this.request(
-      `${MOBILE_CONFIG.apiBase}/get_app_detail`,
-      { package_name: packageName, hl: "en-US" },
-      { package_name: packageName, hl: "en-US" }
-    );
+  async searchQueryNew(query, page = 1) {
+    return this.search(query, page);
+  }
+  /**
+   * Fetch app detail.
+   *
+   * The live `hyapi.pureapk.com` front answers a binary Nano/Proto POST body
+   * with HTTP 555, while the same route accepts a JSON body (query string and
+   * `package_name` in the body) and replies with a full `app_detail` object.
+   * So the JSON call is the primary path; the binary Nano request is retained
+   * as an opt-in fallback for any deployment that still speaks it.
+   */
+  async getDetail(packageName, options = {}) {
+    if (!options.binary) {
+      return this.get("get_app_detail", {
+        package_name: packageName,
+        hl: this.locale
+      });
+    }
+    return this.getDetailBinary(packageName);
+  }
+  /** Send the Nano/Proto GetAppDetail request and decode the binary reply. */
+  async getDetailBinary(packageName) {
+    const payload = encodeGetAppDetailRequest({ packageName });
+    const raw = await this.requestRaw("get_app_detail", {
+      method: "POST",
+      body: payload,
+      responseType: "buffer",
+      contentType: "application/octet-stream"
+    });
+    const text = trimJson(raw.toString("utf8"));
+    if (text.startsWith("{") || text.startsWith("[")) {
+      try {
+        return JSON.parse(text);
+      } catch {
+      }
+    }
+    return decodeGetAppDetailResponse(raw);
+  }
+  async getAppDetail(packageName) {
+    return this.getDetail(packageName);
+  }
+  async getAppDetailRaw(packageName) {
+    return this.requestRaw("get_app_detail", {
+      method: "POST",
+      body: encodeGetAppDetailRequest({ packageName }),
+      responseType: "buffer",
+      contentType: "application/octet-stream"
+    });
+  }
+  async batchGetAppDetailRaw(packageNames) {
+    return this.batchGetAppDetail(packageNames);
+  }
+  async batchGetAppDetail(packageNamesOrPayload) {
+    const body = Array.isArray(packageNamesOrPayload) ? encodeBatchGetAppDetailRequest(packageNamesOrPayload) : packageNamesOrPayload;
+    return this.requestRaw("batch_get_app_detail", {
+      method: "POST",
+      body,
+      responseType: "buffer",
+      contentType: "application/octet-stream"
+    });
+  }
+  async getVersionHistory(packageName) {
+    return this.get("get_app_his_version", {
+      package_name: packageName,
+      hl: this.locale
+    });
+  }
+  async getAppHisVersion(packageName) {
+    return this.getVersionHistory(packageName);
+  }
+  // CMS routes selected by RequestConfigUrlType/CmsApiRequestUtils2.
+  async getMarketRank(page = 1, country, categoryId) {
+    return this.get("get_market_rank", { page_no: page, page_size: 5, country, category_id: categoryId });
+  }
+  async getTopics(topicId = "", page = 1, defaultOrder, order) {
+    return this.get("get_topics", { page_no: page, page_size: 10, topic_id: topicId, default_order: defaultOrder, order });
+  }
+  async getTopDeveloperList(page = 1) {
+    return this.get("get_top_developer_list", { page_no: page, page_size: 10 });
+  }
+  async getAppDeveloper(developerId, page = 1) {
+    return this.get("get_app_developer", { page_no: page, page_size: 10, developer_id: developerId });
+  }
+  async getTopicList(page = 1) {
+    return this.get("get_topic_list", { page_no: page, page_size: 10 });
+  }
+  async getTop(page = 1) {
+    return this.get("get_top", { page_no: page, page_size: 10 });
+  }
+  /**
+   * Trending apps via the ClientChannel `get_top` home-rank feed.
+   *
+   * The website's `/game-24h` page (used by `trending` in web mode) is behind
+   * a Cloudflare challenge that even browser-TLS impersonation cannot pass, so
+   * the mobile feed is the only working "hot" source. Its cards are the same
+   * `{ title, app_info, open_config }` envelope that `collectTrendingApps`
+   * already walks.
+   */
+  async getTrending(page = 1, pageSize = 10) {
+    return this.get("get_top", { page_no: page, page_size: pageSize });
+  }
+  async getMarketCategory() {
+    return this.get("get_market_category", { blank: 1, hl: this.locale });
+  }
+  async getAppCategory(categoryId, page = 1) {
+    return this.get("get_app_category", { category_id: categoryId, page_no: page, page_size: 10 });
+  }
+  async getAppSimilar(packageName, page = 1) {
+    return this.get("get_app_similar", { package_name: packageName, page_no: page, page_size: 10 });
+  }
+  async getAppListAboutTag(tagName, page = 1) {
+    return this.get("get_app_list_about_tag", { tagName, page_no: page, page_size: 10 });
+  }
+  async searchUser(query, page = 1) {
+    return this.get("search_user", { key: query, column: "user", page });
+  }
+  async getTopicAppBannerList(topicId, page = 1) {
+    return this.get("get_topic_app_banner_list", { topic_id: topicId, page_no: page, page_size: 10 });
+  }
+  async topicVideo(topicId, page = 1) {
+    return this.get("topic_video", { topic_id: topicId, page_no: page, page_size: 10 });
+  }
+  async gameVideo(packageName, page = 1) {
+    return this.get("game_video", { packageName, page_no: page, page_size: 10 });
+  }
+  async otherAlsoSearch(packageName) {
+    return this.get("other_also_search", { source: "more", package_name: packageName });
+  }
+  async getAppRecommend(packageName, page = 1, method = "GET") {
+    if (method === "GET") {
+      return this.get("get_app_recommend", {
+        query_source: "detail",
+        package_name: packageName,
+        page_no: page,
+        page_size: 10
+      });
+    }
+    return this.post("get_app_recommend", {
+      query_source: "detail",
+      package_name: packageName,
+      page_no: page,
+      page_size: 10
+    });
+  }
+  async getSmartCard(packageName) {
+    return this.get("get_smart_card", { source: "smart_card", package_name: packageName });
+  }
+  async getThirdTab(page = 1, hasLoadingCount = 0) {
+    return this.post("get_third_tab", { page_no: page, page_size: 10, has_loading_count: hasLoadingCount });
+  }
+  async getModCard(page = 1, pageSize = 10) {
+    return this.get("get_mod_card", { page_no: page, page_size: pageSize });
+  }
+  async getHomepageCustomNew(page = 1, hasLoadingCount = 0, sdkAdsStr) {
+    return this.get("get_homepage_custom_new", {
+      page_no: page,
+      page_size: 10,
+      has_loading_count: hasLoadingCount,
+      sdk_ads_str: sdkAdsStr
+    });
+  }
+  async getMarketCustomNew(body = {}, method = "POST") {
+    if (method === "GET") return this.get("get_market_custom_new");
+    return this.post("get_market_custom_new", body);
+  }
+  // Additional CMS/feature commands exposed by ClientChannel4.  These
+  // wrappers deliberately accept the native request object or bytes so the
+  // caller can supply the APK's protobuf/Nano payload where one is required.
+  async batchGetGameInfo(query = {}) {
+    return this.get("batch_get_game_info", query);
+  }
+  async getAppEvents(body = {}) {
+    return this.post("get_app_events", body);
+  }
+  async getAppRelate(body = {}) {
+    return this.post("get_app_relate", body);
+  }
+  async getBanner(body = {}) {
+    return this.post("get_banner", body);
+  }
+  async getAllModuleData(body = {}) {
+    return this.post("get_all_module_data", body);
+  }
+  async getCfg(body = {}) {
+    return this.post("get_cfg", body);
+  }
+  async getCleanAd(body = {}) {
+    return this.post("get_clean_ad", body);
+  }
+  async getMeRcm(body = {}) {
+    return this.post("get_me_rcm", body);
+  }
+  async getOpenWindow(body = {}) {
+    return this.post("get_open_window", body);
+  }
+  async getPageAdPopup(body = {}) {
+    return this.post("get_page_ad_popup", body);
+  }
+  async getRecommendInstallApps(body = {}) {
+    return this.post("get_recommend_install_apps", body);
+  }
+  async getSearchNoresultRecommendApp(body = {}) {
+    return this.post("get_search_noresult_recommend_app", body);
+  }
+  async getTaskList(body = {}) {
+    return this.post("get_task_list", body);
+  }
+  async getToolDisplayConfig(body = {}) {
+    return this.post("get_tool_display_config", body);
+  }
+  async getUpcomingCard(body = {}) {
+    return this.post("get_upcoming_card", body);
+  }
+  async getUpdatePageAd(body = {}) {
+    return this.post("get_update_page_ad", body);
+  }
+  // Direct /v3 commands observed in the Android startup, search and booster flows.
+  async acommunityBoost(body = {}) {
+    return this.post("acommunity_boost", body);
+  }
+  async acommunityGameBoostHeartBeat(body = {}) {
+    return this.post("acommunity_game_boost_heart_beat", body);
+  }
+  async addInstalledApk(body = {}) {
+    return this.post("add_installed_apk", body);
+  }
+  async aigcCreateTask(body = {}) {
+    return this.post("aigc_create_task", body);
+  }
+  async aigcDelMyWork(body = {}) {
+    return this.post("aigc_del_my_work", body);
+  }
+  async aigcDelRole(body = {}) {
+    return this.post("aigc_del_role", body);
+  }
+  async aigcReportPopup(body = {}) {
+    return this.post("aigc_report_popup", body);
+  }
+  async aigcTemplateList(body = {}) {
+    return this.post("aigc_template_list", body);
+  }
+  async aigcUpdateRole(body = {}) {
+    return this.post("aigc_update_role", body);
+  }
+  async appManageRecommend(body = {}) {
+    return this.post("app_manage_recommend", body);
+  }
+  async bindGameAccount(body = {}) {
+    return this.post("bind_game_account", body);
+  }
+  async cancelReceiveKol(body = {}) {
+    return this.post("cancel_receive_kol", body);
+  }
+  async chatRobotChat(body = {}) {
+    return this.post("chat_robot_chat", body);
+  }
+  async delInstalledApk(body = {}) {
+    return this.post("del_installed_apk", body);
+  }
+  async dislikeQueueGame(query = {}) {
+    return this.get("dislike_queue_game", query);
+  }
+  async eventUpload(body = {}) {
+    return this.post("event_upload", body);
+  }
+  async eventUploadV2(body = {}) {
+    return this.post("event_upload_v2", body);
+  }
+  async exitPopupRecommend(body = {}) {
+    return this.post("exit_popup_recommend", body);
+  }
+  async openScreen(body = {}) {
+    return this.post("open_screen", body);
+  }
+  async getUserExpInfo(body = {}) {
+    return this.post("get_user_exp_info", body);
+  }
+  async getRainbowConfig(body = {}) {
+    return this.post("get_rainbow_config", body);
+  }
+  async getThirdActiveTab(body = {}) {
+    return this.post("get_third_active_tab", body);
+  }
+  async getAppUpdate(body = {}) {
+    return this.post("get_app_update", body);
+  }
+  async projectaPendant(body = {}) {
+    return this.post("projecta_pendant", body);
+  }
+  async getCountryInfo(body = {}) {
+    return this.post("get_country_info", body);
+  }
+  async pullUpgradeConfigV2(body = {}) {
+    return this.post("pull_upgrade_config_v2", body);
+  }
+  async getTelegramEnterCard(body = {}) {
+    return this.post("get_telegram_enter_card", body);
+  }
+  async getGamePopup(body = {}) {
+    return this.post("get_game_popup", body);
+  }
+  async getAllTabs(body = {}) {
+    return this.post("get_all_tabs", body);
+  }
+  async getBannerSlotCountry(query = {}) {
+    return this.get("get_banner_slot_country", query);
+  }
+  async getExpInfo(body = {}) {
+    return this.post("get_exp_info", body);
+  }
+  async getVlPage(body = {}) {
+    return this.post("get_vl_page", body);
+  }
+  async acommunityGetBoostGameList(body = {}) {
+    return this.post("acommunity_get_boost_game_list", body);
+  }
+  async getBoostGameList(body = {}) {
+    return this.post("get_boost_game_list", body);
+  }
+  async getMarketAdIcon(body = {}) {
+    return this.post("get_market_ad_icon", body);
+  }
+  async searchHint(body = {}) {
+    return this.post("search_hint", body);
+  }
+  async userGuidance(body = {}) {
+    return this.post("user_guidance", body);
+  }
+  async getReddotConfig(body = {}) {
+    return this.post("get_reddot_config", body);
+  }
+  async chatRobotPendant(body = {}) {
+    return this.post("chat_robot_pendant", body);
+  }
+  async getCleanLimit(body = {}) {
+    return this.post("get_clean_limit", body);
+  }
+  async getWelfareEnterInfo(body = {}) {
+    return this.post("get_welfare_enter_info", body);
+  }
+  async pushSvrTokenQimeiSub(body = {}) {
+    return this.post("push_svr_token_qimei_sub", body);
+  }
+  async pullUpgradeStyle(body = {}) {
+    return this.post("pull_upgrade_style", body);
+  }
+  async pullUpgradeConfig(body = {}, md52) {
+    const payload = typeof body === "number" ? encodePullUpgradeConfigRequest({ data: body, md5: md52 }) : body;
+    return this.post("pull_upgrade_config", payload);
+  }
+  async pullUpgradeConfigRaw(data = 2, md52) {
+    return this.requestRaw("pull_upgrade_config", {
+      method: "POST",
+      body: encodePullUpgradeConfigRequest({ data, md5: md52 }),
+      responseType: "buffer",
+      contentType: "application/octet-stream"
+    });
+  }
+  async pullQueueAllLabels(body = {}) {
+    return this.post("pull_queue_all_labels", body);
+  }
+  async pullQueueEntrance(body = {}) {
+    return this.post("pull_queue_entrance", body);
+  }
+  async pullQueueGames(query = {}) {
+    return this.get("pull_queue_games", query);
+  }
+  async pushSvrPullInfo(body = {}) {
+    return this.post("push_svr_pull_info", body);
+  }
+  async receiveKol(body = {}) {
+    return this.post("receive_kol", body);
+  }
+  async report(body = {}) {
+    return this.post("report", body);
+  }
+  async reportClean(body = {}) {
+    return this.post("report_clean", body);
+  }
+  async selectQueueLabels(body = {}) {
+    return this.post("select_queue_labels", body);
+  }
+  async sendEmail2Developer(body = {}) {
+    return this.post("send_email_2_developer", body);
+  }
+  async syncDownloadHistory(body = {}) {
+    return this.post("sync_download_history", body);
+  }
+  async trigger(body = {}) {
+    return this.post("trigger", body);
+  }
+  async triggerCrawlerTask(body = {}) {
+    return this.post("trigger_crawler_task", body);
+  }
+  async youMayAlsoLike(body = {}) {
+    return this.post("you_may_also_like", body);
+  }
+  async iusGetUpdate(body = {}) {
+    return this.post("ius_get_update", body);
+  }
+  async iusReportUpdate(body = {}) {
+    return this.post("ius_report_update", body);
+  }
+  async multiAddInstalledApk(body = {}) {
+    return this.post("multi_add_installed_apk", body);
+  }
+  async onlineInstalledPage(body = {}) {
+    return this.post("online_installed_page", body);
+  }
+  async getApkAutoOpenCfg(query = {}) {
+    return this.get("get_apk_auto_open_cfg", query);
+  }
+  async getGameBoosterTip(body = {}) {
+    return this.post("get_game_booster_tip", body);
+  }
+  async checkNeedReport(body = {}) {
+    return this.post("check_need_report", body);
+  }
+  async getSearchHotWords(body = {}) {
+    return this.post("get_search_hot_words", body);
+  }
+  async hotSearch24HourNew(body = {}) {
+    return this.post("hot_search_24_hour_new", body);
+  }
+  async suggestion(body = {}) {
+    return this.post("suggestion", body);
+  }
+  // api.pureapk.com/m/v3 routes used by the account/config side of the APK.
+  // The short names below are kept for compatibility with the first mobile
+  // client release; the `legacy*` methods expose the complete APK route set.
+  async baseAsync(body = Buffer.alloc(0)) {
+    return this.legacyRaw("config/base_async", {
+      method: "POST",
+      body,
+      contentType: "application/octet-stream"
+    });
+  }
+  async userInfo(query = {}) {
+    return this.legacyUserInfo(query);
+  }
+  async releaseAppDialog(query = {}) {
+    return this.legacyAppReleaseAppDialog(query);
+  }
+  async appManagerSourceConfig(body = {}) {
+    return this.legacyAppManagerSourceConfig(body);
+  }
+  async notifyToken(body = Buffer.alloc(0)) {
+    return this.legacyRaw("user/notify_token", {
+      method: "POST",
+      body,
+      contentType: "application/octet-stream"
+    });
+  }
+  async hotHashtags(query = {}) {
+    return this.legacyCmsHotHashtags(query);
+  }
+  async legacyAppManagerSourceConfig(body = {}) {
+    return this.legacyPost("app/app_manager_source_config", body);
+  }
+  async legacyAppDetail(query = {}) {
+    return this.legacyGet("app/detail", query);
+  }
+  async legacyAppEditTag(body = {}) {
+    return this.legacyPost("app/edit_app_tag", body);
+  }
+  async legacyAppGetFollowed(query = {}) {
+    return this.legacyGet("app/get_followed", query);
+  }
+  async legacyAppGetMyTag(query = {}) {
+    return this.legacyGet("app/get_my_tag", query);
+  }
+  async legacyAppMultiplePreRegister(body = {}) {
+    return this.legacyPost("app/multiple_pre_register", body);
+  }
+  async legacyAppPreRegister(body = {}) {
+    return this.legacyPost("app/pre_register", body);
+  }
+  async legacyAppPreRegisterHistory(query = {}) {
+    return this.legacyGet("app/pre_register_history", query);
+  }
+  async legacyAppReleaseAppDialog(query = {}) {
+    return this.legacyGet("app/release_app_dialog", { dialog_v: "v2", ...query });
+  }
+  async legacyAppRequestUpdate(body = {}) {
+    return this.legacyPost("app/request_update", body);
+  }
+  async legacyAppTagAutoComplete(query = {}) {
+    return this.legacyGet("app/tag_auto_complete", query);
+  }
+  async legacyAppUpdate(body = {}) {
+    return this.legacyPost("app/update", body);
+  }
+  async legacyCaptcha(query = {}) {
+    return this.legacyGet("captcha", query);
+  }
+  async legacyCheckUpdate(query = {}) {
+    return this.legacyGet("check_update", query);
+  }
+  async legacyCmsAiHeadline(query = {}) {
+    return this.legacyGet("cms/ai_headline", query);
+  }
+  async legacyCmsHotHashtags(query = {}) {
+    return this.legacyGet("cms/hot_hashtags", { type: "search_hot_hashtag_box", ...query });
+  }
+  async legacyCmsInit(query = {}) {
+    return this.legacyGet("cms/init", query);
+  }
+  async legacyCmsNotify(query = {}) {
+    return this.legacyGet("cms/notify", query);
+  }
+  async legacyCmsOpenConfig(query = {}) {
+    return this.legacyGet("cms/open_config", query);
+  }
+  async legacyCmsSearchHashtag(query = {}) {
+    return this.legacyGet("cms/search_hashtag", query);
+  }
+  async legacyCmsSearchUser(query = {}) {
+    return this.legacyGet("cms/search_user", query);
+  }
+  async legacyCmsGetThirdTab(query = {}) {
+    return this.legacyGet("cms/get_third_tab", query);
+  }
+  async legacyCmsTopic(query = {}) {
+    return this.legacyGet("cms/topic", query);
+  }
+  async legacyCommentCancelCollectApp(body = {}) {
+    return this.legacyPost("comment/cancel_collect_app", body);
+  }
+  async legacyCommentCancelCollectComment(body = {}) {
+    return this.legacyPost("comment/cancel_collect_comment", body);
+  }
+  async legacyCommentCancelFollowApp(body = {}) {
+    return this.legacyPost("comment/cancel_follow_app", body);
+  }
+  async legacyCommentChildren(query = {}) {
+    return this.legacyGet("comment/children", query);
+  }
+  async legacyCommentCollectApp(body = {}) {
+    return this.legacyPost("comment/collect_app", body);
+  }
+  async legacyCommentCollectComment(body = {}) {
+    return this.legacyPost("comment/collect_comment", body);
+  }
+  async legacyCommentCollectedApp(query = {}) {
+    return this.legacyGet("comment/collected_app", query);
+  }
+  async legacyCommentCollectedComment(query = {}) {
+    return this.legacyGet("comment/collected_comment", query);
+  }
+  async legacyCommentCollectedHashtag(query = {}) {
+    return this.legacyGet("comment/collected_hashtag", query);
+  }
+  async legacyCommentCancel(body = {}) {
+    return this.legacyPost("comment/comment_cancel", body);
+  }
+  async legacyCommentList(query = {}) {
+    return this.legacyGet("comment/comment_list", query);
+  }
+  async legacyCommentSup(body = {}) {
+    return this.legacyPost("comment/comment_sup", body);
+  }
+  async legacyCommentDetail(query = {}) {
+    return this.legacyGet("comment/detail", query);
+  }
+  async legacyCommentFollowApp(body = {}) {
+    return this.legacyPost("comment/follow_app", body);
+  }
+  async legacyCommentFollowHashtag(body = {}) {
+    return this.legacyPost("comment/follow_hashtag", body);
+  }
+  async legacyCommentGetS3Config(query = {}) {
+    return this.legacyGet("comment/get_s3_config", query);
+  }
+  async legacyCommentHashtagDetail(query = {}) {
+    return this.legacyGet("comment/hashtag_detail", query);
+  }
+  async legacyCommentNotifyComment(query = {}) {
+    return this.legacyGet("comment/notify_comment", query);
+  }
+  async legacyCommentRefered(query = {}) {
+    return this.legacyGet("comment/refered", query);
+  }
+  async legacyCommentSubmit(parts, options = {}) {
+    return this.legacyMultipartCall("comment/submit", parts, options);
+  }
+  async legacyCommentEditComment(parts, options = {}) {
+    return this.legacyMultipartCall("comment/edit_comment", parts, options);
+  }
+  async legacyCommentUpdateHeadlineComment(body = {}) {
+    return this.legacyPost("comment/update_headline_comment", body);
+  }
+  async legacyCommentUploadTube(body = {}) {
+    return this.legacyPost("comment/upload_tube", body);
+  }
+  async legacyCommentUserComment(query = {}) {
+    return this.legacyGet("comment/user_comment", query);
+  }
+  async legacyCommentUserReply(query = {}) {
+    return this.legacyGet("comment/user_reply", query);
+  }
+  async legacyCommentVote(body = {}) {
+    return this.legacyPost("comment/vote", body);
+  }
+  async legacyCommentVoteCancel(body = {}) {
+    return this.legacyPost("comment/vote_cancel", body);
+  }
+  async legacyConfigBaseAsync(body = {}) {
+    return this.legacyPost("config/base_async", body);
+  }
+  async legacyDeveloperBadge(query = {}) {
+    return this.legacyGet("page/developer-badge.html", query);
+  }
+  async legacySaveDevice(query = {}) {
+    return this.legacyGet("save_device", query);
+  }
+  async legacyUserBindSocial(body = {}) {
+    return this.legacyPost("user/bind_social", body);
+  }
+  async legacyUserCancelFollow(body = {}) {
+    return this.legacyPost("user/cancel_follow", body);
+  }
+  async legacyUserCancellationAccount(body = {}) {
+    return this.legacyPost("user/cancellation_account", body);
+  }
+  async legacyUserClearHistoryHashtag(body = {}) {
+    return this.legacyPost("user/clear_history_hashtag", body);
+  }
+  async legacyUserEditPassword(body = {}) {
+    return this.legacyPost("user/edit_password", body);
+  }
+  async legacyUserEditPasswordByEmail(body = {}) {
+    return this.legacyPost("user/edit_password_by_email", body);
+  }
+  async legacyUserEditUserInfo(body = {}) {
+    return this.legacyPost("user/edit_user_info", body);
+  }
+  async legacyUserFollow(body = {}) {
+    return this.legacyPost("user/follow", body);
+  }
+  async legacyUserGetFollowed(query = {}) {
+    return this.legacyGet("user/get_followed", query);
+  }
+  async legacyUserGetUserTag(query = {}) {
+    return this.legacyGet("user/get_user_tag", query);
+  }
+  async legacyUserInfo(query = {}) {
+    return this.legacyGet("user/info", query);
+  }
+  async legacyUserLogin(body = {}) {
+    return this.legacyPost("user/login", body);
+  }
+  async legacyUserLoginSocial(body = {}) {
+    return this.legacyPost("user/login_social", body);
+  }
+  async legacyUserLogout(body = {}) {
+    return this.legacyPost("user/logout", body);
+  }
+  async legacyUserNotifyList(query = {}) {
+    return this.legacyGet("user/notify_list", query);
+  }
+  async legacyUserNotifyModify(body = {}) {
+    return this.legacyPost("user/notify_modify", body);
+  }
+  async legacyUserNotifyToken(body = {}) {
+    return this.legacyPost("user/notify_token", body);
+  }
+  async legacyUserRegister(body = {}) {
+    return this.legacyPost("user/register", body);
+  }
+  async legacyUserSendVerifyEmail(body = {}) {
+    return this.legacyPost("user/send_verify_email", body);
+  }
+  async legacyUserUploadPersonalData(body = {}) {
+    return this.legacyPost("user/upload_personal_data", body);
+  }
+  async legacyUserVerifyEmail(body = {}) {
+    return this.legacyPost("user/verify_email", body);
+  }
+  async legacyUserVerifyEmailForPwd(body = {}) {
+    return this.legacyPost("user/verify_email_for_pwd", body);
+  }
+  async legacyCmsAppCategory(query = {}) {
+    return this.legacyGet("cms/app_category", query);
+  }
+  async legacyCmsAppDeveloper(query = {}) {
+    return this.legacyGet("cms/app_developer", query);
+  }
+  async legacyCmsAppRecommend(query = {}) {
+    return this.legacyGet("cms/app_recommend", query);
+  }
+  async legacyCmsAppSimilar(query = {}) {
+    return this.legacyGet("cms/app_similar", query);
+  }
+  async legacyCmsAppVersion(query = {}) {
+    return this.legacyGet("cms/app_version", query);
+  }
+  async legacyCmsCategoryAll(query = {}) {
+    return this.legacyGet("cms/category_all", query);
+  }
+  async legacyCmsCommentRefered(query = {}) {
+    return this.legacyGet("cms/comment/refered", query);
+  }
+  async legacyCmsCommentNews(query = {}) {
+    return this.legacyGet("cms/comment_news", query);
+  }
+  async legacyCmsCommentTube(query = {}) {
+    return this.legacyGet("cms/comment_tube", query);
+  }
+  async legacyCmsCustomPage(query = {}) {
+    return this.legacyGet("cms/custom_page", query);
+  }
+  async legacyCmsTop(query = {}) {
+    return this.legacyGet("cms/top", query);
+  }
+  async legacyCmsTopDeveloperList(query = {}) {
+    return this.legacyGet("cms/top_developer_list", query);
+  }
+  async legacyCmsTopicAppBannerList(query = {}) {
+    return this.legacyGet("cms/topic_app_banner_list", query);
+  }
+  async legacyCmsTopicList(query = {}) {
+    return this.legacyGet("cms/topic_list", query);
+  }
+  async legacyCmsTops(query = {}) {
+    return this.legacyGet("cms/tops", query);
+  }
+  async legacyCmsSearchQuery(query = {}) {
+    return this.legacyGet("cms/search_query", query);
+  }
+  async legacyConfigApp(query = {}) {
+    return this.legacyGet("config/app/", query);
+  }
+  async legacyUserEditUserAvatar(body = {}) {
+    return this.legacyPost("user/edit_user_avatar", body);
+  }
+  async legacyUserEditUserAvatarMultipart(parts, options = {}) {
+    return this.legacyMultipartCall("user/edit_user_avatar", parts, options);
+  }
+  async legacyUserGetFans(query = {}) {
+    return this.legacyGet("user/get_fans", query);
   }
 };
 
@@ -523,7 +2136,7 @@ meta = {"status": r.status_code, "headers": {k.lower(): v for k, v in r.headers.
 sys.stdout.write(json.dumps(meta))
 `;
 async function requestViaCurlCffi(py, url, outFile, opts) {
-  const env = {
+  const env2 = {
     ...process.env,
     APK_HEADERS: JSON.stringify(opts.headers ?? {}),
     APK_IMPERSONATE: impersonateTarget(),
@@ -534,7 +2147,7 @@ async function requestViaCurlCffi(py, url, outFile, opts) {
   const { stdout } = await runProcess(
     py,
     ["-c", PY_RUNNER, url, opts.method ?? "GET", outFile],
-    { env, timeout: (opts.timeout ?? 3e4) + 5e3, maxBuffer: 8 * 1024 * 1024 },
+    { env: env2, timeout: (opts.timeout ?? 3e4) + 5e3, maxBuffer: 8 * 1024 * 1024 },
     "curl_cffi request"
   );
   const meta = JSON.parse(stdout);
@@ -683,7 +2296,7 @@ var IMP_EXTRA_HEADERS = {
   "Accept-Language": "en-US,en;q=0.9",
   Referer: WEB_BASE_URL + "/"
 };
-var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+var sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
 function isCloudflareBlock(status, body) {
   if (status === 403 || status === 429 || status === 503) {
     return /cloudflare|cf-ray|just a moment|attention required|challenge-platform|cf_chl/i.test(
@@ -743,7 +2356,7 @@ async function webFetchHtml(url, opts = {}) {
     } catch (err) {
       lastErr = err;
     }
-    if (attempt < retries) await sleep(600 * (attempt + 1) + Math.floor(Math.random() * 300));
+    if (attempt < retries) await sleep2(600 * (attempt + 1) + Math.floor(Math.random() * 300));
   }
   const detail = lastErr instanceof Error ? lastErr.message : String(lastErr);
   if (!usingImpersonation) {
@@ -986,19 +2599,41 @@ async function downloadApk(url, packageName, version, fileType, options, proxy =
 
 // src/utils/proxy.ts
 var import_node_fs6 = require("fs");
-var import_node_os4 = require("os");
+var import_node_os5 = require("os");
 var import_node_path6 = require("path");
 var import_node_net = require("net");
-var PROBE_HOST = "tapi.pureapk.com";
+
+// src/utils/lan.ts
+var import_node_os4 = require("os");
+function lanIpv4Addresses() {
+  const out = [];
+  for (const entries of Object.values((0, import_node_os4.networkInterfaces)())) {
+    for (const entry of entries ?? []) {
+      if (entry.family !== "IPv4" || entry.internal) continue;
+      if (!isPrivateIpv4(entry.address)) continue;
+      out.push(entry.address);
+    }
+  }
+  return out;
+}
+function isPrivateIpv4(ip) {
+  const parts = ip.split(".").map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n))) return false;
+  const [a, b] = parts;
+  return a === 10 || a === 172 && b >= 16 && b <= 31 || a === 192 && b === 168 || a === 127;
+}
+
+// src/utils/proxy.ts
+var PROBE_HOST = "hyapi.pureapk.com";
 var PROBE_TIMEOUT = 3e3;
 var CLASH_CONFIG_PATHS = [
   (0, import_node_path6.join)(
-    (0, import_node_os4.homedir)(),
+    (0, import_node_os5.homedir)(),
     "Library/Application Support/io.github.clash-verge-rev.clash-verge-rev"
   ),
-  (0, import_node_path6.join)((0, import_node_os4.homedir)(), ".config/clash-verge"),
-  (0, import_node_path6.join)((0, import_node_os4.homedir)(), ".config/clash"),
-  (0, import_node_path6.join)((0, import_node_os4.homedir)(), ".config/mihomo")
+  (0, import_node_path6.join)((0, import_node_os5.homedir)(), ".config/clash-verge"),
+  (0, import_node_path6.join)((0, import_node_os5.homedir)(), ".config/clash"),
+  (0, import_node_path6.join)((0, import_node_os5.homedir)(), ".config/mihomo")
 ];
 var COMMON_PROXY_PORTS = [
   { port: 7897, name: "Clash Verge Rev mixed-port" },
@@ -1100,6 +2735,16 @@ async function detectProxy() {
       return cachedProxy;
     }
   }
+  for (const lanIp of lanIpv4Addresses()) {
+    for (const { port, name } of COMMON_PROXY_PORTS) {
+      if (!await checkPortOpen(port, lanIp)) continue;
+      const proxyUrl = `http://${lanIp}:${port}`;
+      if (await testProxyWorks(proxyUrl)) {
+        cachedProxy = { url: proxyUrl, source: `${name} on LAN ${lanIp}` };
+        return cachedProxy;
+      }
+    }
+  }
   cachedProxy = null;
   return null;
 }
@@ -1115,6 +2760,119 @@ function useWeb(config) {
 }
 function useFallback(config) {
   return config.mode === "auto";
+}
+function versionType(value) {
+  const normalized = value?.toLowerCase();
+  return normalized === "xapk" || normalized === "apks" ? normalized : "apk";
+}
+function mapMobileVariant(entry) {
+  const downloadUrl = entry.asset?.url?.trim();
+  if (!downloadUrl) return null;
+  return {
+    downloadUrl,
+    fileSize: entry.asset?.size === void 0 ? void 0 : String(entry.asset.size),
+    type: versionType(entry.asset?.type),
+    nativeCode: entry.native_code
+  };
+}
+function explainFailure(label, err) {
+  const reason = err instanceof Error ? err.message : String(err);
+  const hint = /proxy|connect|tunnel|socket|ENOTFOUND|ECONN|TLS|SSL/i.test(reason) ? " \u2014 run `apkpure doctor` to check the proxy and network" : "";
+  return new Error(reason ? `${label} \u2014 ${reason}${hint}` : label);
+}
+function variantPriority(variant) {
+  const nativeCode = variant.nativeCode?.map((value) => value.toLowerCase()) ?? [];
+  return nativeCode.some((value) => value === "universal" || value === "unlimited") ? 0 : 1;
+}
+function extractScreenshotUrls(screenshots) {
+  if (!screenshots?.length) return void 0;
+  const urls = screenshots.map(
+    (item) => typeof item === "string" ? item : item.original?.url ?? item.thumbnail?.url ?? ""
+  ).filter((url) => Boolean(url));
+  return urls.length ? urls : void 0;
+}
+function mapMobileVersions(entries) {
+  const grouped = /* @__PURE__ */ new Map();
+  for (const entry of entries) {
+    const version = entry.version_name?.trim();
+    const versionCode = Number(entry.version_code);
+    const variant = mapMobileVariant(entry);
+    if (!version || !Number.isFinite(versionCode) || !variant) continue;
+    const key = `${version}:${versionCode}`;
+    const current = grouped.get(key);
+    if (!current) {
+      grouped.set(key, {
+        version,
+        versionCode,
+        primary: variant,
+        variants: [variant],
+        updateDate: entry.update_date,
+        whatsNew: entry.whatsnew
+      });
+      continue;
+    }
+    const duplicate = current.variants.some(
+      (candidate) => candidate.downloadUrl === variant.downloadUrl && candidate.type === variant.type && JSON.stringify(candidate.nativeCode ?? []) === JSON.stringify(variant.nativeCode ?? [])
+    );
+    if (!duplicate) current.variants.push(variant);
+    if (variantPriority(variant) < variantPriority(current.primary)) {
+      current.primary = variant;
+    }
+    current.updateDate ??= entry.update_date;
+    current.whatsNew ??= entry.whatsnew;
+  }
+  return [...grouped.values()].map((release) => ({
+    version: release.version,
+    versionCode: release.versionCode,
+    downloadUrl: release.primary.downloadUrl,
+    fileSize: release.primary.fileSize,
+    type: release.primary.type,
+    nativeCode: release.primary.nativeCode,
+    updateDate: release.updateDate,
+    whatsNew: release.whatsNew,
+    ...release.variants.length > 1 ? { variants: release.variants } : {}
+  }));
+}
+function asRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value : null;
+}
+function firstString(record, ...keys) {
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return "";
+}
+function collectTrendingApps(value, apps, seen) {
+  if (Array.isArray(value)) {
+    for (const item of value) collectTrendingApps(item, apps, seen);
+    return;
+  }
+  const record = asRecord(value);
+  if (!record) return;
+  const nestedInfo = asRecord(record.app_info) ?? asRecord(record.appInfo);
+  const info = nestedInfo ?? record;
+  const packageName = firstString(info, "package_name", "packageName", "pkg_name", "pkgName");
+  if (packageName && !seen.has(packageName)) {
+    seen.add(packageName);
+    const title = firstString(info, "title", "name", "app_name", "appName") || packageName;
+    const iconUrl = firstString(info, "icon_url", "iconUrl", "icon") || firstString(asRecord(asRecord(info.icon)?.thumbnail) ?? {}, "url") || firstString(asRecord(asRecord(info.icon)?.original) ?? {}, "url");
+    const detail = firstString(
+      info,
+      "detail_url",
+      "detailUrl",
+      "url"
+    ) || firstString(asRecord(record.open_config) ?? {}, "url");
+    apps.push({
+      title,
+      iconUrl,
+      detailUrl: detail || `https://apkpure.com/${packageName}`
+    });
+  }
+  for (const [key, child] of Object.entries(record)) {
+    if (key === "app_info" || key === "appInfo") continue;
+    collectTrendingApps(child, apps, seen);
+  }
 }
 var ApkPure = class {
   config;
@@ -1168,11 +2926,11 @@ var ApkPure = class {
         }
       }
       return { apps, page };
-    } catch {
+    } catch (err) {
       if (useFallback(this.config)) {
         return this.scraper.search(query);
       }
-      throw new Error(`Search failed for "${query}"`);
+      throw explainFailure(`Search failed for "${query}"`, err);
     }
   }
   async getInfo(packageName) {
@@ -1184,33 +2942,45 @@ var ApkPure = class {
       const resp = await this.mobile.getDetail(packageName);
       const d = resp.app_detail;
       if (!d) return null;
+      const rating = d.review_stars ?? d.comment_score_stars ?? d.rating;
       return {
         packageName: d.package_name,
         name: d.title,
         version: d.version_name ?? "",
-        versionCode: d.version_code,
+        versionCode: Number(d.version_code) || 0,
         iconUrl: d.icon_url,
-        description: d.description_short ?? d.description,
+        description: d.description_short || d.description,
         developer: d.developer,
-        rating: d.rating,
-        category: d.category,
+        rating: rating === void 0 || rating === null ? void 0 : String(rating),
+        category: d.category ?? d.category_name,
         updateDate: d.update_date,
         requiresAndroid: d.requires_android,
         downloadUrl: d.asset?.url ?? "",
         fileType: d.asset?.type?.toLowerCase() ?? "apk",
-        screenshots: d.screenshots,
+        screenshots: extractScreenshotUrls(d.screenshots),
         nativeCode: d.native_code
       };
-    } catch {
+    } catch (err) {
       if (useFallback(this.config)) {
         return this.scraper.getInfo(packageName);
       }
-      throw new Error(`Get info failed for "${packageName}"`);
+      throw explainFailure(`Get info failed for "${packageName}"`, err);
     }
   }
   async getVersions(packageName) {
     await this.ensureReady();
-    return this.scraper.getVersions(packageName);
+    if (useWeb(this.config)) {
+      return this.scraper.getVersions(packageName);
+    }
+    try {
+      const response = await this.mobile.getVersionHistory(packageName);
+      return mapMobileVersions(response.version_list ?? []);
+    } catch (err) {
+      if (useFallback(this.config)) {
+        return this.scraper.getVersions(packageName);
+      }
+      throw explainFailure(`Get versions failed for "${packageName}"`, err);
+    }
   }
   async download(packageName, options) {
     await this.ensureReady();
@@ -1229,18 +2999,37 @@ var ApkPure = class {
           `Version "${options.version}" not found for "${packageName}"`
         );
       }
-      const directUrl = await this.scraper.getDownloadUrl(
-        packageName,
-        target.versionCode
-      );
-      if (directUrl) downloadUrl = directUrl;
+      if (!useWeb(this.config) && target.downloadUrl) {
+        downloadUrl = target.downloadUrl;
+      } else {
+        const directUrl = await this.scraper.getDownloadUrl(
+          packageName,
+          target.versionCode
+        );
+        if (directUrl) downloadUrl = directUrl;
+      }
       fileType = target.type;
     }
     return downloadApk(downloadUrl, packageName, version, fileType, options, this.config.proxy);
   }
   async trending() {
     await this.ensureReady();
-    return this.scraper.trending();
+    if (useWeb(this.config)) return this.scraper.trending();
+    try {
+      const response = await this.mobile.getTrending(1, 10);
+      const apps = [];
+      collectTrendingApps(response, apps, /* @__PURE__ */ new Set());
+      if (apps.length > 0) return apps;
+    } catch {
+    }
+    if (useFallback(this.config)) {
+      try {
+        return await this.scraper.trending();
+      } catch {
+        return [];
+      }
+    }
+    return [];
   }
 };
 
@@ -1458,7 +3247,7 @@ function resolveTemplate(template, ctx) {
         if (val && typeof val === "object") val = val[k];
         else return template;
       }
-      return val ?? template;
+      return val === void 0 || val === null ? void 0 : val;
     }
     return template.replace(/\{\{(\w+(?:\.\w+)*)\}\}/g, (_, path) => {
       const keys = path.split(".");
@@ -1528,9 +3317,17 @@ async function executeStep(sdk, step, ctx, outputDir) {
         for (const pkg of packages) {
           try {
             const detail = await sdk.getInfo(pkg);
-            results.push({ package: pkg, info: detail ?? void 0 });
+            if (detail) {
+              results.push({ package: pkg, valid: true, info: detail });
+            } else {
+              results.push({ package: pkg, valid: false, error: "App not found" });
+            }
           } catch (err) {
-            results.push({ package: pkg, error: err instanceof Error ? err.message : String(err) });
+            results.push({
+              package: pkg,
+              valid: false,
+              error: err instanceof Error ? err.message : String(err)
+            });
           }
         }
         return { success: true, data: results };
@@ -1578,6 +3375,9 @@ async function runWorkflow(workflowName, params, options) {
   });
   const outputDir = options?.outputDir ?? DEFAULT_DOWNLOAD_DIR;
   const ctx = { ...params };
+  for (const key of ["version", "currentVersion", "packages", "package", "query"]) {
+    if (ctx[key] === "") delete ctx[key];
+  }
   const stepResults = [];
   for (const step of definition.steps) {
     const result = await executeStep(sdk, step, ctx, outputDir);
@@ -1893,12 +3693,12 @@ async function runWorkflow(workflowName, params, options) {
       output = {
         results: batchInfo?.map((r) => ({
           package: r.package,
-          valid: !!r.info,
+          valid: r.valid ?? !!r.info,
           name: r.info?.name
         })),
         total: batchInfo?.length ?? 0,
-        valid: batchInfo?.filter((r) => r.info).length ?? 0,
-        invalid: batchInfo?.filter((r) => !r.info).length ?? 0
+        valid: batchInfo?.filter((r) => r.valid ?? !!r.info).length ?? 0,
+        invalid: batchInfo?.filter((r) => !(r.valid ?? !!r.info)).length ?? 0
       };
       break;
     }
@@ -2743,6 +4543,14 @@ connect();
 0 && (module.exports = {
   ApkPure,
   ApkPureServer,
+  MOBILE_ACCOUNT_BASE,
+  MOBILE_ACCOUNT_ROUTES,
+  MOBILE_ANDROID_ROUTES,
+  MOBILE_LEGACY_ROUTES,
+  MOBILE_TRACKING_URL,
+  MOBILE_UPDATE_CONFIG_URL,
+  MobileClient,
+  encodeMultipart,
   handleSkillRequest,
   listWorkflows,
   runWorkflow,

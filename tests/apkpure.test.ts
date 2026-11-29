@@ -42,10 +42,36 @@ const mockGetDetail = vi.fn().mockResolvedValue({
   },
 });
 
+const mockGetVersionHistory = vi.fn().mockResolvedValue({
+  version_list: [
+    {
+      package_name: "org.telegram.messenger",
+      version_name: "10.5.1",
+      version_code: 10510,
+      asset: { url: "https://mobile.example.com/v1.apk", type: "apk" },
+    },
+  ],
+});
+
+const mockGetTrending = vi.fn().mockResolvedValue({
+  data: [
+    {
+      app_info: {
+        package_name: "com.trending.game",
+        title: "Game1",
+        icon_url: "https://game.png",
+        detail_url: "https://apkpure.com/com.trending.game",
+      },
+    },
+  ],
+});
+
 vi.mock("../src/client/mobile-client.js", () => ({
   MobileClient: vi.fn(() => ({
     search: mockSearch,
     getDetail: mockGetDetail,
+    getVersionHistory: mockGetVersionHistory,
+    getTrending: mockGetTrending,
   })),
 }));
 
@@ -155,6 +181,28 @@ describe("ApkPure", () => {
         requires_android: "6.0+",
         native_code: ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"],
       },
+    });
+    mockGetVersionHistory.mockResolvedValue({
+      version_list: [
+        {
+          package_name: "org.telegram.messenger",
+          version_name: "10.5.1",
+          version_code: 10510,
+          asset: { url: "https://mobile.example.com/v1.apk", type: "apk" },
+        },
+      ],
+    });
+    mockGetTrending.mockResolvedValue({
+      data: [
+        {
+          app_info: {
+            package_name: "com.trending.game",
+            title: "Game1",
+            icon_url: "https://game.png",
+            detail_url: "https://apkpure.com/com.trending.game",
+          },
+        },
+      ],
     });
 
     // Reset scraping mocks
@@ -545,18 +593,62 @@ describe("ApkPure", () => {
   // ---- GetVersions ----
 
   describe("getVersions()", () => {
-    test("delegates to scraper", async () => {
-      const sdk = new ApkPure({ proxy: "http://proxy" });
+    test("uses mobile version history in android mode", async () => {
+      const sdk = new ApkPure({ mode: "android", proxy: "http://proxy" });
       const versions = await sdk.getVersions("com.test");
       expect(versions).toHaveLength(1);
+      expect(versions[0].version).toBe("10.5.1");
+      expect(versions[0].downloadUrl).toBe("https://mobile.example.com/v1.apk");
+      expect(mockGetVersionHistory).toHaveBeenCalledWith("com.test");
+      expect(mockScrapingGetVersions).not.toHaveBeenCalled();
+    });
+
+    test("falls back to scraper in auto mode", async () => {
+      mockGetVersionHistory.mockRejectedValueOnce(new Error("API down"));
+      const sdk = new ApkPure({ mode: "auto", proxy: "http://proxy" });
+      const versions = await sdk.getVersions("com.test");
       expect(versions[0].version).toBe("1.0");
+      expect(mockScrapingGetVersions).toHaveBeenCalledWith("com.test");
     });
 
     test("returns empty array when no versions", async () => {
-      mockScrapingGetVersions.mockResolvedValueOnce([]);
+      mockGetVersionHistory.mockResolvedValueOnce({ version_list: [] });
       const sdk = new ApkPure({ proxy: "http://proxy" });
       const versions = await sdk.getVersions("com.nonexistent");
       expect(versions).toEqual([]);
+    });
+
+    test("preserves ABI variants and prefers a universal asset", async () => {
+      mockGetVersionHistory.mockResolvedValueOnce({
+        version_list: [
+          {
+            version_name: "10.5.1",
+            version_code: 10510,
+            native_code: ["arm64-v8a"],
+            update_date: "2024-01-01",
+            whatsnew: "Bug fixes",
+            asset: { url: "https://mobile.example.com/arm64.apk", type: "apk" },
+          },
+          {
+            version_name: "10.5.1",
+            version_code: 10510,
+            native_code: ["universal"],
+            asset: { url: "https://mobile.example.com/x86.apk", type: "apk" },
+          },
+        ],
+      });
+      const sdk = new ApkPure({ mode: "android", proxy: "http://proxy" });
+      const versions = await sdk.getVersions("com.test");
+      expect(versions).toHaveLength(1);
+      expect(versions[0].downloadUrl).toBe("https://mobile.example.com/x86.apk");
+      expect(versions[0].nativeCode).toEqual(["universal"]);
+      expect(versions[0].updateDate).toBe("2024-01-01");
+      expect(versions[0].whatsNew).toBe("Bug fixes");
+      expect(versions[0].variants).toHaveLength(2);
+      expect(versions[0].variants?.map((variant) => variant.downloadUrl)).toEqual([
+        "https://mobile.example.com/arm64.apk",
+        "https://mobile.example.com/x86.apk",
+      ]);
     });
   });
 
@@ -572,15 +664,23 @@ describe("ApkPure", () => {
       expect(mockedDownloadApk).toHaveBeenCalled();
     });
 
-    test("downloads specific version different from latest", async () => {
-      const sdk = new ApkPure({ mode: "auto", proxy: "http://proxy" });
+    test("downloads specific mobile version from its direct URL", async () => {
+      const sdk = new ApkPure({ mode: "android", proxy: "http://proxy" });
       const result = await sdk.download("org.telegram.messenger", {
         outputDir: "/tmp",
-        version: "1.0",
+        version: "10.5.1",
       });
       expect(result).toBeDefined();
-      expect(mockScrapingGetVersions).toHaveBeenCalled();
-      expect(mockScrapingGetDownloadUrl).toHaveBeenCalled();
+      expect(mockGetVersionHistory).toHaveBeenCalled();
+      expect(mockScrapingGetDownloadUrl).not.toHaveBeenCalled();
+      expect(mockedDownloadApk).toHaveBeenCalledWith(
+        "https://mobile.example.com/v1.apk",
+        "org.telegram.messenger",
+        "10.5.1",
+        "apk",
+        expect.any(Object),
+        "http://proxy"
+      );
     });
 
     test("throws when no download URL found (null detail)", async () => {
@@ -699,14 +799,25 @@ describe("ApkPure", () => {
   // ---- Trending ----
 
   describe("trending()", () => {
-    test("delegates to scraper", async () => {
+    test("uses the Android get_top feed in android mode", async () => {
       const sdk = new ApkPure({ proxy: "http://proxy" });
       const apps = await sdk.trending();
       expect(apps).toHaveLength(1);
       expect(apps[0].title).toBe("Game1");
+      expect(mockGetTrending).toHaveBeenCalledWith(1, 10);
+      expect(mockScrapingTrending).not.toHaveBeenCalled();
+    });
+
+    test("delegates to scraper in web mode", async () => {
+      const sdk = new ApkPure({ mode: "web", proxy: "http://proxy" });
+      const apps = await sdk.trending();
+      expect(apps).toHaveLength(1);
+      expect(apps[0].title).toBe("Game1");
+      expect(mockScrapingTrending).toHaveBeenCalled();
     });
 
     test("returns empty array when no trending apps", async () => {
+      mockGetTrending.mockResolvedValueOnce({ data: [] });
       mockScrapingTrending.mockResolvedValueOnce([]);
       const sdk = new ApkPure({ proxy: "http://proxy" });
       const apps = await sdk.trending();

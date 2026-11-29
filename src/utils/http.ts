@@ -1,5 +1,5 @@
 import { ProxyAgent } from "undici";
-import { fetch, FormData, File as UndiciFile } from "undici";
+import { fetch } from "undici";
 import { createWriteStream, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";

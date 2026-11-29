@@ -9,10 +9,14 @@ Complete workflow for finding and downloading Android APK files.
 
 Default data source is the **Android mobile API** (same backend the APKPure
 Android app uses): `search`, `info`, and `download` work with no login and no
-proxy. `info` also reports supported CPU architectures; each version ships one
-file (universal APK or XAPK bundle), so there is no per-architecture choice to
-make. `versions` and `trending` use the website channel (Cloudflare-protected;
-see below).
+proxy. `info` reports the latest asset and supported CPU architectures.
+`versions` uses the mobile version-history endpoint, preserves any ABI/package
+variants returned for a release, and selects a universal asset as the primary
+download when available. `trending` uses the mobile home-rank feed
+(`get_top`), because the website's `/game-24h` page is hard-blocked by
+Cloudflare. See
+[the protocol coverage matrix](references/protocol-coverage.md) for the
+implemented boundary and known unverified areas.
 
 ## Install
 
@@ -91,7 +95,8 @@ Returns: file path, file size, file type, SHA256 hash.
 apkpure trending
 ```
 
-Lists trending games in the last 24 hours.
+Lists the apps on APKPure's mobile home-rank feed (popular apps by country).
+Sourced from the Android API, so it works without a proxy.
 
 ### Extra: Doctor (anti-scraping self-test)
 
@@ -99,30 +104,36 @@ Lists trending games in the last 24 hours.
 apkpure doctor
 ```
 
-Diagnoses the anti-scraping setup: which TLS-impersonation backend is active,
-the detected proxy, and a live connectivity test against apkpure.com. Run this
-first whenever search or download stops working. See
+Diagnoses the setup in layers: which TLS-impersonation backend is active, the
+detected proxy, a live test of the Android mobile API (the default channel for
+`search`/`info`/`versions`/`download`), and a live test of the apkpure.com
+website (used only by `-m web` and the website fallback). The website test may
+report BLOCKED while every default command still works; that is expected on
+many networks. Run this first whenever search or download stops working. See
 [Anti-Scraping](#anti-scraping--cloudflare) below.
 
 ## Anti-Scraping / Cloudflare
 
 APKPure has two front doors with different protection:
 
-- **Android mobile API** (`tapi.pureapk.com`, the default for `search`/`info`/
-  `download`) is protected by Cloudflare **plus** a signed-header protocol
+- **Android mobile API** (`hyapi.pureapk.com`, the default for `search`/`info`/
+  `versions`/`download`) is protected by Cloudflare **plus** a signed-header protocol
   (`Ual-Access-*`). The tool passes both automatically — browser TLS
   fingerprint via `curl_cffi` (Chrome 136) pinned to genuine Cloudflare IPs
   (resolved via Cloudflare DoH to bypass polluted local DNS) plus full Android
   device/signature headers. No proxy needed.
-- **Website** (`apkpure.com`, used by `versions`/`trending`/`-m web`) is behind
+- **Website** (`apkpure.com`, used by `-m web` and as the fallback) is behind
   **Cloudflare** TLS fingerprinting (JA3/JA4). Plain Node/OpenSSL requests get
   blocked no matter what headers they send. The tool handles this automatically:
 
-- **Search & info** default to the mobile API (`tapi.pureapk.com`), reached
+- **Search & info** default to the mobile API (`hyapi.pureapk.com`), reached
   with browser-TLS impersonation + genuine-IP resolution (see above) — so they
   work out of the box.
 - **Web scraping fallback & downloads** use a real browser TLS fingerprint when
   an impersonation backend is installed, falling back to Node otherwise.
+- **Transient TLS failures** on the mobile API (`curl: (35)` / timeouts from a
+  flaky edge node) are retried automatically and rotated across the Cloudflare
+  A-record pool before surfacing as an error.
 
 For the most reliable results (especially `--mode scraping` and some downloads),
 install **one** backend — the tool auto-detects it, no config needed:
@@ -407,10 +418,10 @@ apkpure workflow download-by-name -q "Signal"
 
 ## Troubleshooting
 
-- **Start here**: run `apkpure doctor` to see the impersonation backend, proxy, and live connectivity in one shot.
+- **Start here**: run `apkpure doctor` — it reports the impersonation backend, the detected proxy, and live status for both the mobile API (what default commands use) and the website.
 - **Cloudflare block / "Just a moment" / HTTP 403 on scraping**: no TLS-impersonation backend installed. Run `pip install curl_cffi`, then retry. Verify with `apkpure doctor`.
-- **No results / connection error**: Proxy not detected. Pass `--proxy http://127.0.0.1:7897` or set `HTTPS_PROXY`. (The default Android path needs no proxy — this mostly affects `-m web`, `versions`, and `trending`.)
-- **Search works but info fails**: Some apps have restricted access. Try `-m web` — needs an impersonation backend (see above) *and* a reachable apkpure.com; run `apkpure doctor` to check.
+- **No results / connection error**: Proxy not detected. Pass `--proxy http://127.0.0.1:7897` or set `HTTPS_PROXY`. (The default Android path needs no proxy — this mostly affects `-m web` and the website fallback.)
+- **Errors now include the underlying cause** (e.g. `curl: (7) Failed to connect …`), followed by a `run apkpure doctor` hint when the failure looks network/proxy-related.
 - **Download fails**: CDN URLs expire. Re-run `info` first, then download immediately.
 - **Version not found**: Run `versions` command to see what's available.
 

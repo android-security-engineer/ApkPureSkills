@@ -7,7 +7,7 @@ const DOH_HOST = "1.1.1.1";
 /**
  * Resolve a hostname to its real A records via Cloudflare DoH (1.1.1.1),
  * bypassing any polluted local/recursive DNS. This lets the mobile API
- * (tapi.pureapk.com) reach its real Cloudflare front, instead of whatever
+ * (hyapi.pureapk.com) reach its real Cloudflare front, instead of whatever
  * bogus IP (Facebook/Dropbox) the machine's DNS returns.
  *
  * Returns [] on any failure — callers should fall back to normal DNS.

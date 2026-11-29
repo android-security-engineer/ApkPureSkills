@@ -22,7 +22,7 @@ const program = new Command();
 program
   .name("apkpure")
   .description("APKPure CLI — search, get info, and download Android APKs")
-  .version("1.0.0");
+  .version("1.0.1");
 
 program
   .command("search")
@@ -71,7 +71,11 @@ program
     const detail = await client.getInfo(pkg);
     if (!detail) {
       console.error(opts.json ? JSON.stringify({ error: "App not found" }) : `App not found: ${pkg}`);
-      process.exit(1);
+      // Set a failure code and stop this handler; throwing here would let the
+      // parseAsync `.then(process.exit(0))` below overwrite it, making a failed
+      // lookup exit 0 and look like a success to scripts and agents.
+      process.exitCode = 1;
+      return;
     }
 
     if (opts.json) {
@@ -119,7 +123,8 @@ program
         const detail = await sdk.getInfo(pkg);
         if (!detail) {
           console.error(`App not found: ${pkg}`);
-          process.exit(1);
+          process.exitCode = 1;
+          return;
         }
         console.log(`Downloading: ${detail.name} (${pkg})`);
         if (opts.version) {
@@ -248,12 +253,18 @@ program
 
     if (opts.json) {
       console.log(JSON.stringify(result, null, 2));
+      // Machine callers rely on the exit code, and `--json` is the mode they
+      // use: a failed workflow must not exit 0 just because it printed JSON.
+      if (!result.success) process.exitCode = 1;
       return;
     }
 
     if (!result.success) {
       console.error(`Workflow "${name}" failed: ${result.error}`);
-      process.exit(1);
+      // Exit code, not process.exit(): the parseAsync tail calls exit(0), which
+      // would mask this failure as success.
+      process.exitCode = 1;
+      return;
     }
 
     if (name === "search-and-download" || name === "download-by-name" || name === "download-latest" || name === "verify-and-download" || name === "download-oldest") {
@@ -484,6 +495,15 @@ program
       if (detected) {
         proxy = detected.url;
         console.log(`Proxy: ${detected.url}  (${detected.source})`);
+        const source = detected.source;
+        if (!source.startsWith("environment variable")) {
+          if (process.env.HTTPS_PROXY || process.env.https_proxy) {
+            console.log(
+              `  ↳ note: a global HTTPS_PROXY is set but a local proxy was chosen.\n` +
+              `    Pass --proxy "$HTTPS_PROXY" if you meant to use it.`
+            );
+          }
+        }
       } else {
         console.log("Proxy: none detected (direct connection)");
       }
@@ -492,8 +512,26 @@ program
     }
     console.log();
 
-    // 3. Live connectivity to apkpure.com
-    process.stdout.write("Testing apkpure.com reachability ... ");
+    // 3. Primary channel: Android mobile API (search/info/versions/download).
+    // This is what every default command uses, so it must be checked first —
+    // a Cloudflare block on the website alone does NOT break the main flow.
+    process.stdout.write("Testing Android mobile API (hyapi.pureapk.com) ... ");
+    try {
+      const client = new ApkPure({ mode: "android", proxy });
+      const result = await client.search("whatsapp");
+      console.log(
+        result.apps.length
+          ? `OK ✓  (${result.apps.length} results for "whatsapp")`
+          : "OK ✓  (reachable, 0 results)"
+      );
+    } catch (err) {
+      console.log("FAILED ✗");
+      console.log(`  ${err instanceof Error ? err.message : String(err)}`);
+    }
+    console.log();
+
+    // 4. Secondary channel: apkpure.com website (trending / -m web).
+    process.stdout.write("Testing apkpure.com website ... ");
     try {
       // Diagnostic: fail fast, no retries — we just want a yes/no reachability read.
       const html = await webFetchHtml(`${WEB_BASE_URL}/search?q=whatsapp`, {
@@ -503,9 +541,12 @@ program
       });
       const good = /search-res|div class="first"|APKPure/i.test(html);
       console.log(good ? "OK ✓" : `reachable but unexpected content (${html.length} bytes)`);
-    } catch (err) {
-      console.log("FAILED ✗");
-      console.log(`  ${err instanceof Error ? err.message : String(err)}`);
+    } catch {
+      console.log("BLOCKED ✗  (Cloudflare challenge — expected on many networks)");
+      console.log(
+        "  Only affects `-m web` and the website fallback. Default `search`/`info`/\n" +
+        "  `versions`/`download` use the mobile API above and still work."
+      );
     }
   });
 
@@ -543,7 +584,9 @@ program
 // command finishes, leaving the CLI hanging. parseAsync + process.exit is the
 // standard one-shot-CLI pattern and guarantees a prompt exit.
 program.parseAsync().then(
-  () => process.exit(0),
+  // Preserve any failure code a command handler set via `process.exitCode`
+  // (e.g. "app not found", failed workflow) instead of forcing success.
+  () => process.exit(process.exitCode ?? 0),
   (err) => {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`Error: ${msg}`);

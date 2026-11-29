@@ -7,7 +7,9 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 const execFileP = promisify(execFile);
 
 export interface MobileTransportOptions {
-  headers?: Record<string, string>;
+  method?: string;
+  body?: string | Buffer;
+  headers?: Record<string, string | string[]>;
   proxy?: string;
   timeout?: number;
   resolve?: string[];
@@ -20,17 +22,30 @@ export interface MobileTransportResponse {
 }
 
 const PYTHON = String.raw`
-import io, json, os, sys
+import base64, io, json, os, sys
 from curl_cffi import Curl, CurlInfo, CurlOpt
 url = sys.argv[1]
 out_file = sys.argv[2]
 c = Curl()
 c.setopt(CurlOpt.URL, url.encode())
+c.setopt(CurlOpt.CUSTOMREQUEST, os.environ.get("APK_METHOD", "GET").encode())
 c.setopt(CurlOpt.IMPERSONATE, os.environ.get("APK_IMPERSONATE", "chrome136").encode())
 c.setopt(CurlOpt.TIMEOUT, int(os.environ.get("APK_TIMEOUT", "30")))
 c.setopt(CurlOpt.ACCEPT_ENCODING, b"")
 headers = json.loads(os.environ.get("APK_HEADERS", "{}"))
-c.setopt(CurlOpt.HTTPHEADER, [f"{k}: {v}".encode() for k, v in headers.items()])
+c.setopt(CurlOpt.HTTPHEADER, [
+    f"{k}: {value}".encode()
+    for k, values in headers.items()
+    for value in (values if isinstance(values, list) else [values])
+])
+body_b64 = os.environ.get("APK_BODY_B64", "")
+if body_b64:
+    body = base64.b64decode(body_b64)
+    c.setopt(CurlOpt.POSTFIELDS, body)
+    try:
+        c.setopt(CurlOpt.POSTFIELDSIZE, len(body))
+    except Exception:
+        pass
 resolve = json.loads(os.environ.get("APK_RESOLVE", "[]"))
 if resolve:
     c.setopt(CurlOpt.RESOLVE, [x.encode() for x in resolve])
@@ -49,19 +64,52 @@ function resolveEntries(host: string, ips: string[]): string[] {
   return ips.map((ip) => `${host}:443:${ip}`);
 }
 
+const TRANSPORT_RETRIES = 2;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 export async function mobileRequest(
+  url: string,
+  options: MobileTransportOptions = {},
+): Promise<MobileTransportResponse> {
+  // curl_cffi through this network intermittently fails a single TLS
+  // handshake with `curl: (35) ... OPENSSL_internal:invalid library`, and the
+  // next attempt on the same host/IP almost always succeeds. Retry transport
+  // failures (never HTTP status errors) a few times with a short backoff so an
+  // occasional link glitch doesn't abort a whole workflow.
+  const attempts = TRANSPORT_RETRIES + 1;
+  let lastError: Error | undefined;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    try {
+      return await mobileRequestOnce(url, options);
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error(String(err));
+      if (attempt === attempts - 1) break;
+      await sleep(400 * (attempt + 1) + Math.floor(Math.random() * 300));
+    }
+  }
+  throw lastError ?? new Error("Mobile API request failed");
+}
+
+async function mobileRequestOnce(
   url: string,
   options: MobileTransportOptions = {},
 ): Promise<MobileTransportResponse> {
   const dir = mkdtempSync(join(tmpdir(), "apkpure-mobile-"));
   const output = join(dir, "response.bin");
   try {
+    const body = options.body === undefined
+      ? undefined
+      : Buffer.isBuffer(options.body)
+        ? options.body
+        : Buffer.from(options.body, "utf8");
     const env = {
       ...process.env,
       APK_HEADERS: JSON.stringify(options.headers ?? {}),
       APK_IMPERSONATE: process.env.APKPURE_IMPERSONATE_TARGET || "chrome136",
+      APK_METHOD: (options.method ?? "GET").toUpperCase(),
       APK_TIMEOUT: String(Math.ceil((options.timeout ?? 30000) / 1000)),
       APK_RESOLVE: JSON.stringify(options.resolve ?? []),
+      APK_BODY_B64: body?.toString("base64") ?? "",
       ...(options.proxy ? { APK_PROXY: options.proxy } : {}),
     };
     const { stdout } = await execFileP("python3", ["-c", PYTHON, url, output], {

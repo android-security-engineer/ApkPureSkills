@@ -157,22 +157,32 @@ apkpure doctor
 
 ## Data Sources: Android (default) · Web · iOS (not available)
 
-All commands default to the **Android mobile API** (`tapi.pureapk.com/v3`,
+All commands default to the **Android mobile API** (`hyapi.pureapk.com/v3`,
 same backend the APKPure Android app uses) — no login, no proxy needed:
 
 - `search`, `info`, `download` work out of the box, including a supported-CPU
   architecture list (`Architectures: arm64-v8a, armeabi-v7a, …`) on `info`.
-- Each version ships **one** file: either a universal APK covering every listed
-  architecture, or an XAPK bundle containing the matching native libraries —
-  there is no separate per-architecture download to choose from.
-- `versions` and `trending` have no mobile-API equivalent and always use the
-  website channel.
+- `info` reports the latest asset and supported CPU architectures. The mobile
+  version-history endpoint may return multiple ABI/package assets for one
+  release; `versions` preserves them under `variants` and prefers a universal
+  asset as the primary download when available.
+- `trending` uses the Android home-rank feed (`get_top`) in `android`/`auto`
+  mode and falls back to the website only in `auto` mode. The website's
+  `/game-24h` page is hard-blocked by Cloudflare, and `get_market_rank` returns
+  an empty list on the live host, so `get_top` is the working trending source.
+
+See [the Android protocol coverage matrix](skills/apkpure/references/protocol-coverage.md)
+for the exact implemented boundary, historical compatibility evidence, and
+unverified mobile capabilities.
 
 Use `-m web` to force the website channel, or `-m auto` for Android-first with
-web fallback. The website (`apkpure.com`) sits behind Cloudflare — when it is
-unreachable in your network, Android-default commands still work; only
-`versions`/`trending`/`-m web` are affected. Install `pip install curl_cffi`
-for the best website-channel reliability.
+web fallback. If the mobile version-history request fails in `auto` mode,
+`versions` also falls back to the website. The website (`apkpure.com`) sits
+behind Cloudflare — when it is unreachable in your network, Android-default
+commands still work; only `-m web` (and auto-mode version fallback) are
+affected. `apkpure doctor` tests both channels separately, so a website block
+does not look like a total outage. Install `pip install curl_cffi` for the best website-channel
+reliability.
 
 **iOS:** not available — APKPure has no iOS store protocol to implement against
 (the APKPure iOS app is a dual-install hub, not a store frontend of its own).
@@ -186,18 +196,18 @@ one.
 
 APKPure has two front doors with different protection:
 
-- **Android mobile API** (`tapi.pureapk.com`, the default) is protected by
+- **Android mobile API** (`hyapi.pureapk.com`, the default) is protected by
   Cloudflare **plus** a signed-header protocol (`Ual-Access-*`, MD5 of
   body + timestamp + secret + nonce). The SDK passes both: requests go out
   with a real browser TLS fingerprint (`curl_cffi`, Chrome 136) pinned to the
   genuine Cloudflare IPs (resolved via Cloudflare DoH to bypass polluted local
   DNS), with full Android device/signature headers. No proxy needed.
-- **Website** (`apkpure.com`, used by `versions`/`trending`/`-m web`) is behind
+- **Website** (`apkpure.com`, used by `-m web` and as the fallback) is behind
   **Cloudflare** TLS-fingerprinting (JA3/JA4) — plain Node/OpenSSL requests are
   blocked regardless of the HTTP headers they send. The tool solves this in
   layers:
 
-- **Search & info** default to the mobile API (`tapi.pureapk.com`), which the
+- **Search & info** default to the mobile API (`hyapi.pureapk.com`), which the
   SDK reaches with browser-TLS impersonation + genuine-IP resolution (see
   above), so they work with zero setup.
 - **Web-scraping fallback & downloads** use a real browser TLS fingerprint via an
@@ -411,6 +421,17 @@ interface AppVersion {
   downloadUrl: string;
   fileSize?: string;
   type: "apk" | "xapk" | "apks";
+  nativeCode?: string[];
+  updateDate?: string;
+  whatsNew?: string;
+  variants?: AppVersionVariant[];
+}
+
+interface AppVersionVariant {
+  downloadUrl: string;
+  fileSize?: string;
+  type: "apk" | "xapk" | "apks";
+  nativeCode?: string[];
 }
 
 interface DownloadOptions {
