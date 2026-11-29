@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.0.5 — works on a bare install (no python/curl_cffi)
+
+The most common "installed it and it doesn't work" case: a user installs the
+plugin but has no `curl_cffi` (or no python at all). Every core command used to
+fail with `ModuleNotFoundError`. The mobile API does **not** require a browser
+TLS fingerprint — it validates the signed `Ual-Access-*` headers — so the
+transport now falls back to plain Node/undici with the same signed headers.
+
+Verified with a fake `python3` that reports "not found", and with no python on
+PATH: `info`, `search`, `versions`, `trending`, `download`, every workflow, and
+`contracts` all work. `doctor` now reports the active transport accurately
+("node … mobile API OK"). This is now a permanent case in `verify-live.sh`.
+
+Also:
+- DNS-over-HTTPS resolution (`resolveViaDoh`) uses undici instead of shelling
+  to `python3`, so it works on Windows too.
+- The Node fallback is only used when the backend is *absent* (missing module /
+  missing interpreter / broken library), never for a real TLS/proxy failure —
+  so genuine network errors still surface.
+
 ## 1.0.4 — capability audit + live multi-case verification
 
 Every surfaced capability is now exercised against the **real** API and CDN

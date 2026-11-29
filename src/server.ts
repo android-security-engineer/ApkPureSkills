@@ -264,7 +264,7 @@ export class ApkPureServer {
   // ── Server start ───────────────────────────────────────────────────────────
 
   start(): Promise<void> {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       const server = createServer(async (req, res) => {
         const url = req.url ?? "/";
         const method = req.method ?? "GET";
@@ -284,6 +284,18 @@ export class ApkPureServer {
         this.json(res, 404, { error: "not found" });
       });
 
+      // A port already in use should surface as a clear message, not an
+      // unhandled `error` event with a Node stack trace.
+      server.once("error", (err: NodeJS.ErrnoException) => {
+        reject(
+          err.code === "EADDRINUSE"
+            ? new Error(
+              `Port ${this.port} is already in use. Another \`apkpure serve\` may be running; ` +
+              `pass a different --port (e.g. apkpure serve --port ${this.port + 1}).`,
+            )
+            : err,
+        );
+      });
       server.listen(this.port, "127.0.0.1", () => resolve());
     });
   }

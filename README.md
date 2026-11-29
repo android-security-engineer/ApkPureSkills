@@ -240,7 +240,10 @@ APKPure has two front doors with different protection:
   body + timestamp + secret + nonce). The SDK passes both: requests go out
   with a real browser TLS fingerprint (`curl_cffi`, Chrome 136) pinned to the
   genuine Cloudflare IPs (resolved via Cloudflare DoH to bypass polluted local
-  DNS), with full Android device/signature headers. No proxy needed.
+  DNS), with full Android device/signature headers. No proxy needed, and no
+  extra runtime dependency: if python/curl_cffi is missing the client falls back
+  to a plain Node transport (the API validates the signed headers, not the TLS
+  fingerprint).
 - **Website** (`apkpure.com`, used by `-m web` and as the fallback) is behind
   **Cloudflare** TLS-fingerprinting (JA3/JA4) — plain Node/OpenSSL requests are
   blocked regardless of the HTTP headers they send. The tool solves this in

@@ -8,8 +8,10 @@ description: "Search, get info, list versions, and download Android APK files fr
 Complete workflow for finding and downloading Android APK files.
 
 Default data source is the **Android mobile API** (same backend the APKPure
-Android app uses): `search`, `info`, and `download` work with no login and no
-proxy. `info` reports the latest asset and supported CPU architectures.
+Android app uses): `search`, `info`, `versions`, `download` and `trending` work
+with no login, no proxy, and **no extra runtime dependency** — if python/curl_cffi
+is absent the client transparently falls back to a plain Node transport (the
+mobile API validates the signed headers, not the TLS fingerprint). `info` reports the latest asset and supported CPU architectures.
 `versions` uses the mobile version-history endpoint, preserves any ABI/package
 variants returned for a release, and selects a universal asset as the primary
 download when available. `trending` uses the mobile home-rank feed
@@ -148,15 +150,18 @@ APKPure has two front doors with different protection:
   flaky edge node) are retried automatically and rotated across the Cloudflare
   A-record pool before surfacing as an error.
 
-For the most reliable results (especially `--mode scraping` and some downloads),
-install **one** backend — the tool auto-detects it, no config needed:
+The backend is **optional**. It is only needed for the website channel
+(`-m web` and the rare `auto`-mode fallback to apkpure.com). The default mobile
+API works with the built-in Node transport, so you do **not** need to install
+anything. For website-channel reliability, install one:
 
 ```bash
 pip install curl_cffi          # recommended, cross-platform
 # or install curl-impersonate: https://github.com/lwthiker/curl-impersonate
 ```
 
-Verify anytime with `apkpure doctor`. Full details, env-var overrides
+Verify anytime with `apkpure doctor` (it shows which transport is active and
+confirms the mobile API works either way). Full details, env-var overrides
 (`APKPURE_IMPERSONATE`, `APKPURE_IMPERSONATE_TARGET`), and the detection order
 are in [references/advanced.md](references/advanced.md#anti-scraping--cloudflare-bypass).
 

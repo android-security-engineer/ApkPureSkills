@@ -341,7 +341,42 @@ async function mobileRequest(url, options = {}) {
   }
   throw lastError ?? new Error("Mobile API request failed");
 }
+async function mobileRequestViaNode(url, options) {
+  const { fetch: fetch3, ProxyAgent: ProxyAgent2 } = await import("undici");
+  const body = options.body === void 0 ? void 0 : Buffer.isBuffer(options.body) ? options.body : Buffer.from(options.body, "utf8");
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), options.timeout ?? 3e4);
+  try {
+    const resp = await fetch3(url, {
+      method: (options.method ?? "GET").toUpperCase(),
+      headers: options.headers,
+      body,
+      dispatcher: options.proxy ? new ProxyAgent2(options.proxy) : void 0,
+      signal: controller.signal,
+      redirect: "follow"
+    });
+    const headers = {};
+    resp.headers.forEach((value, key) => {
+      headers[key.toLowerCase()] = value;
+    });
+    return { status: resp.status, headers, body: Buffer.from(await resp.arrayBuffer()) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+function isBackendUnavailable(err) {
+  const message = err instanceof Error ? err.message : String(err);
+  return /ModuleNotFoundError|No module named curl_cffi|ENOENT|spawn python|python3:.*not found|invalid library/i.test(message);
+}
 async function mobileRequestOnce(url, options = {}) {
+  try {
+    return await mobileRequestViaCurlCffi(url, options);
+  } catch (err) {
+    if (!isBackendUnavailable(err)) throw err;
+    return mobileRequestViaNode(url, options);
+  }
+}
+async function mobileRequestViaCurlCffi(url, options = {}) {
   const dir = (0, import_node_fs2.mkdtempSync)((0, import_node_path2.join)((0, import_node_os2.tmpdir)(), "apkpure-mobile-"));
   const output = (0, import_node_path2.join)(dir, "response.bin");
   try {
@@ -377,34 +412,24 @@ async function mobileRequestOnce(url, options = {}) {
 }
 
 // src/utils/resolve.ts
-var import_node_child_process2 = require("child_process");
-var import_node_util2 = require("util");
-var execFileP2 = (0, import_node_util2.promisify)(import_node_child_process2.execFile);
+var import_undici = require("undici");
 var DOH_HOST = "1.1.1.1";
 async function resolveViaDoh(host, timeout = 8e3) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeout);
   try {
     const url = `https://${DOH_HOST}/dns-query?type=A&name=${encodeURIComponent(host)}`;
-    const { stdout } = await execFileP2(
-      "python3",
-      [
-        "-c",
-        String.raw`
-import json, urllib.request
-req = urllib.request.Request(${JSON.stringify(url)}, headers={"Accept": "application/dns-json"})
-try:
-    with urllib.request.urlopen(req, timeout=${timeout / 1e3}) as r:
-        j = json.loads(r.read().decode())
-    ips = [a["data"] for a in j.get("Answer", []) if a.get("type") == 1]
-    print("\n".join(ips))
-except Exception:
-    pass
-`
-      ],
-      { timeout }
-    );
-    return stdout.split("\n").filter((l) => /^\d+\.\d+\.\d+\.\d+$/.test(l));
+    const resp = await (0, import_undici.fetch)(url, {
+      headers: { Accept: "application/dns-json" },
+      signal: controller.signal
+    });
+    if (!resp.ok) return [];
+    const json = await resp.json();
+    return (json.Answer ?? []).filter((a) => a.type === 1 && /^\d+\.\d+\.\d+\.\d+$/.test(a.data)).map((a) => a.data);
   } catch {
     return [];
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -1975,8 +2000,8 @@ var MobileClient = class {
 var cheerio = __toESM(require("cheerio"), 1);
 
 // src/utils/http.ts
-var import_undici = require("undici");
 var import_undici2 = require("undici");
+var import_undici3 = require("undici");
 var import_node_fs3 = require("fs");
 var import_node_path3 = require("path");
 var DEFAULT_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -1984,7 +2009,7 @@ var globalProxy = "";
 function getDispatcher(proxy) {
   const p = proxy || globalProxy;
   if (!p) return void 0;
-  return new import_undici.ProxyAgent(p);
+  return new import_undici2.ProxyAgent(p);
 }
 async function fetchText(url, options) {
   const controller = new AbortController();
@@ -1993,7 +2018,7 @@ async function fetchText(url, options) {
     options?.timeout ?? 3e4
   );
   try {
-    const resp = await (0, import_undici2.fetch)(url, {
+    const resp = await (0, import_undici3.fetch)(url, {
       method: options?.method ?? "GET",
       headers: {
         "User-Agent": DEFAULT_UA,
@@ -2013,7 +2038,7 @@ async function downloadFile(url, destPath, options) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 3e5);
   try {
-    const resp = await (0, import_undici2.fetch)(url, {
+    const resp = await (0, import_undici3.fetch)(url, {
       headers: {
         "User-Agent": DEFAULT_UA,
         ...options?.headers ?? {}
@@ -2059,15 +2084,15 @@ async function downloadFile(url, destPath, options) {
 }
 
 // src/utils/impersonate.ts
-var import_node_child_process3 = require("child_process");
-var import_node_util3 = require("util");
+var import_node_child_process2 = require("child_process");
+var import_node_util2 = require("util");
 var import_node_fs4 = require("fs");
 var import_node_os3 = require("os");
 var import_node_path4 = require("path");
-var execFileP3 = (0, import_node_util3.promisify)(import_node_child_process3.execFile);
+var execFileP2 = (0, import_node_util2.promisify)(import_node_child_process2.execFile);
 async function runProcess(cmd, args, options, label) {
   try {
-    const res = await execFileP3(cmd, args, options);
+    const res = await execFileP2(cmd, args, options);
     return { stdout: res.stdout.toString(), stderr: res.stderr.toString() };
   } catch (err) {
     const e = err;
@@ -2094,7 +2119,7 @@ function impersonateTarget() {
 var cachedBackend;
 async function commandExists(cmd) {
   try {
-    const { stdout } = await execFileP3("sh", ["-c", `command -v ${cmd}`], {
+    const { stdout } = await execFileP2("sh", ["-c", `command -v ${cmd}`], {
       timeout: 4e3
     });
     const path = stdout.trim().split("\n")[0];
@@ -2106,7 +2131,7 @@ async function commandExists(cmd) {
 async function pythonWithCurlCffi() {
   for (const py of PYTHON_CANDIDATES) {
     try {
-      await execFileP3(py, ["-c", "import curl_cffi"], { timeout: 6e3 });
+      await execFileP2(py, ["-c", "import curl_cffi"], { timeout: 6e3 });
       return py;
     } catch {
     }
@@ -2801,10 +2826,10 @@ function checkPortOpen(port, host = "127.0.0.1") {
 async function testProxyWorks(proxyUrl) {
   let timeout;
   try {
-    const { fetch: fetch2, ProxyAgent: ProxyAgent2 } = await import("undici");
+    const { fetch: fetch3, ProxyAgent: ProxyAgent2 } = await import("undici");
     const controller = new AbortController();
     timeout = setTimeout(() => controller.abort(), PROBE_TIMEOUT);
-    const resp = await fetch2(`https://${PROBE_HOST}`, {
+    const resp = await fetch3(`https://${PROBE_HOST}`, {
       method: "HEAD",
       dispatcher: new ProxyAgent2(proxyUrl),
       signal: controller.signal
@@ -4549,7 +4574,7 @@ var ApkPureServer = class {
   }
   // ── Server start ───────────────────────────────────────────────────────────
   start() {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       const server = (0, import_node_http.createServer)(async (req, res) => {
         const url = req.url ?? "/";
         const method = req.method ?? "GET";
@@ -4584,6 +4609,13 @@ var ApkPureServer = class {
           return;
         }
         this.json(res, 404, { error: "not found" });
+      });
+      server.once("error", (err) => {
+        reject(
+          err.code === "EADDRINUSE" ? new Error(
+            `Port ${this.port} is already in use. Another \`apkpure serve\` may be running; pass a different --port (e.g. apkpure serve --port ${this.port + 1}).`
+          ) : err
+        );
       });
       server.listen(this.port, "127.0.0.1", () => resolve());
     });

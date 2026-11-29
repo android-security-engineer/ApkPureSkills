@@ -106,7 +106,64 @@ export async function mobileRequest(
   throw lastError ?? new Error("Mobile API request failed");
 }
 
+/**
+ * Plain-Node transport used when the curl_cffi backend is unavailable (python
+ * missing, curl_cffi not installed, or the interpreter crashed). The mobile API
+ * does not require a browser TLS fingerprint — the signed `Ual-Access-*` headers
+ * are what it validates — so undici carries the same signed request fine. This
+ * is what keeps `search`/`info`/`versions`/`download` working for a user who
+ * installed only the plugin.
+ */
+async function mobileRequestViaNode(
+  url: string,
+  options: MobileTransportOptions,
+): Promise<MobileTransportResponse> {
+  const { fetch, ProxyAgent } = await import("undici");
+  const body = options.body === undefined
+    ? undefined
+    : Buffer.isBuffer(options.body)
+      ? options.body
+      : Buffer.from(options.body, "utf8");
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), options.timeout ?? 30000);
+  try {
+    const resp = await fetch(url, {
+      method: (options.method ?? "GET").toUpperCase(),
+      headers: options.headers as Record<string, string>,
+      body: body as never,
+      dispatcher: options.proxy ? new ProxyAgent(options.proxy) : undefined,
+      signal: controller.signal,
+      redirect: "follow",
+    });
+    const headers: Record<string, string> = {};
+    resp.headers.forEach((value, key) => { headers[key.toLowerCase()] = value; });
+    return { status: resp.status, headers, body: Buffer.from(await resp.arrayBuffer()) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Is the failure a "no curl_cffi / no python" environment problem? */
+function isBackendUnavailable(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err);
+  return /ModuleNotFoundError|No module named curl_cffi|ENOENT|spawn python|python3:.*not found|invalid library/i.test(message);
+}
+
 async function mobileRequestOnce(
+  url: string,
+  options: MobileTransportOptions = {},
+): Promise<MobileTransportResponse> {
+  // The curl_cffi path below is the default. If the backend is missing entirely,
+  // fall through to plain undici rather than failing every command.
+  try {
+    return await mobileRequestViaCurlCffi(url, options);
+  } catch (err) {
+    if (!isBackendUnavailable(err)) throw err;
+    return mobileRequestViaNode(url, options);
+  }
+}
+
+async function mobileRequestViaCurlCffi(
   url: string,
   options: MobileTransportOptions = {},
 ): Promise<MobileTransportResponse> {

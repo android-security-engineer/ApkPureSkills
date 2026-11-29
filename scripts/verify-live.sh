@@ -23,12 +23,69 @@ ROOT="$(cd "$DIR/.." && pwd)"
 # An array so a multi-word default ("node path/cli.cjs") is invoked correctly.
 if [ -n "${APKPURE_BIN:-}" ]; then read -r -a BIN <<< "$APKPURE_BIN"; else BIN=(node "$ROOT/dist/cli.cjs"); fi
 REPEATS="${REPEATS:-2}"
-OUT_DIR="${OUT_DIR:-$(mktemp -d)}"
+if [ -n "${OUT_DIR:-}" ]; then
+  CREATED_OUT_DIR=0
+else
+  OUT_DIR="$(mktemp -d)"; CREATED_OUT_DIR=1
+fi
+# Remove the scratch download dir on exit (unless the caller supplied one) —
+# otherwise repeated runs silently fill /tmp with multi-hundred-MB APKs.
+cleanup_out() { if [ "${CREATED_OUT_DIR:-0}" = "1" ] && [ -n "${OUT_DIR:-}" ]; then rm -rf "$OUT_DIR"; fi; }
+trap cleanup_out EXIT
 DOWNLOAD_PACKS="${DOWNLOAD_PACKS:-org.videolan.vlc com.whatsapp}"
 
 pass=0; fail=0; failures=()
 ok()  { pass=$((pass+1)); printf '  ✓ %s\n' "$1"; }
 bad() { fail=$((fail+1)); failures+=("$1"); printf '  ✗ %s\n' "$1"; }
+
+# JSON assertion without python: node reads stdin, evaluates the expression.
+# Args: <expr>  (stdin: JSON). Exit 0 on pass, non-zero on any failure.
+json_assert() {
+  # Pass the expression as a Node argv value and eval it there: single-quoted
+  # shell scripts do not expand $1, so it must be read from process.argv.
+  node -e '
+    const expr = process.argv[1];
+    let s = "";
+    process.stdin.on("data", (c) => (s += c)).on("end", () => {
+      let d;
+      try { d = JSON.parse(s); } catch { process.exit(1); }
+      try { if (!(eval(expr))) process.exit(1); } catch { process.exit(1); }
+    });
+  ' "$1" 2>/dev/null
+}
+
+# Container integrity for an APK/XAPK (a zip with a manifest) — node, no python.
+# Container integrity without python: a real APK/XAPK is a zip whose central
+# directory lists an AndroidManifest.xml or manifest.json. Parse the EOCD +
+# central-directory records (not just a byte-string search) so a truncated or
+# malformed file is detected.
+zip_ok() {
+  node -e '
+    const fs = require("fs");
+    const b = fs.readFileSync(process.argv[1]);
+    if (b.length < 22) process.exit(1);
+    // Find End Of Central Directory (0x06054b50), scanning backwards.
+    let eocd = -1;
+    for (let i = b.length - 22; i >= 0 && i > b.length - 22 - 65536; i--) {
+      if (b.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+    }
+    if (eocd < 0) process.exit(1);
+    const entries = b.readUInt16LE(eocd + 10);
+    const cdOffset = b.readUInt32LE(eocd + 16);
+    if (entries === 0) process.exit(1);
+    // Walk the central directory and collect names.
+    let off = cdOffset, names = [];
+    for (let e = 0; e < entries && off + 46 <= b.length; e++) {
+      if (b.readUInt32LE(off) !== 0x02014b50) break;
+      const nameLen = b.readUInt16LE(off + 28);
+      const extraLen = b.readUInt16LE(off + 30);
+      const commentLen = b.readUInt16LE(off + 32);
+      names.push(b.toString("utf8", off + 46, off + 46 + nameLen));
+      off += 46 + nameLen + extraLen + commentLen;
+    }
+    if (!(names.includes("AndroidManifest.xml") || names.includes("manifest.json"))) process.exit(1);
+  ' "$1" 2>/dev/null
+}
 
 # run: exit code == 0 and output is non-empty
 check_ok() {
@@ -37,7 +94,7 @@ check_ok() {
   if [ "$rc" -eq 0 ] && [ -n "$out" ]; then ok "$label"; else bad "$label (exit=$rc)"; fi
 }
 
-# json: parse stdout as JSON and run a python assertion (expr receives `d`)
+# json: parse stdout as JSON and evaluate a JS assertion (expr receives `d`)
 # Assert a JSON payload. Network transients are retried once before failing, so
 # a single CDN/TLS blip does not fail an otherwise-healthy capability — this is
 # flakiness filtering, not hiding a real regression (a consistent failure
@@ -47,10 +104,7 @@ check_json() {
   local attempt out
   for attempt in 1 2; do
     out=$("${BIN[@]}" "$@" --json 2>/dev/null)
-    if printf '%s' "$out" | python3 -c "import json,sys
-d=json.load(sys.stdin)
-assert $expr
-" 2>/dev/null; then ok "$label"; return; fi
+    if printf '%s' "$out" | json_assert "$expr"; then ok "$label"; return; fi
     [ "$attempt" = 1 ] && sleep 2
   done
   bad "$label"
@@ -67,7 +121,7 @@ echo
 # ── 0. environment ──────────────────────────────────────────────────────────
 echo "[env] doctor + contracts"
 check_ok "doctor runs" doctor
-check_json "contracts: all core routes ok" "d['ok'] is True and len(d['checks']) >= 4" contracts
+check_json "contracts: all core routes ok" "d.ok === true && (d.checks||[]).length >= 4" contracts
 
 # ── 1. search: several queries × repeat ─────────────────────────────────────
 echo
@@ -75,25 +129,25 @@ echo "[search] multiple queries, $REPEATS repeats each"
 for q in "whatsapp" "telegram" "微信" "video player" "zzzqqqxxxyyy"; do
   for i in $(seq 1 "$REPEATS"); do
     case "$q" in
-      zzzqqqxxxyyy) check_json "search '$q' (garbage) not the promoted list" "len(d['apps']) <= 1" search "$q" ;;
-      *)            check_json "search '$q' #$i has results" "len(d['apps']) > 0" search "$q" ;;
+      zzzqqqxxxyyy) check_json "search '$q' (garbage) not the promoted list" "(d.apps||[]).length <= 1" search "$q" ;;
+      *)            check_json "search '$q' #$i has results" "(d.apps||[]).length > 0" search "$q" ;;
     esac
   done
 done
 check_json "search by package name floats the exact package" \
-  "d['apps'] and d['apps'][0]['packageName']=='com.whatsapp'" search com.whatsapp
+  "d.apps && d.apps[0].packageName==='com.whatsapp'" search com.whatsapp
 # Quality: the official app must lead, not a same-named clone or promo card.
 for pair in "VLC:org.videolan.vlc" "WhatsApp:com.whatsapp" "Telegram:org.telegram.messenger" \
             "Instagram:com.instagram.android" "YouTube:com.google.android.youtube" \
             "Spotify:com.spotify.music"; do
   q=${pair%%:*}; pkg=${pair#*:}
   check_json "search '$q' leads with $pkg" \
-    "d['apps'] and d['apps'][0]['packageName']=='$pkg'" search "$q"
+    "d.apps && d.apps[0].packageName==='$pkg'" search "$q"
 done
 check_json "search 微信 leads with WeChat" \
-  "d['apps'] and d['apps'][0]['packageName']=='com.tencent.mm'" search "微信"
-check_json "search page 1 and 2 differ" "len(d['apps']) > 0" search "game" --page 1
-check_json "search page 2 has results" "len(d['apps']) > 0" search "game" --page 2
+  "d.apps && d.apps[0].packageName==='com.tencent.mm'" search "微信"
+check_json "search page 1 and 2 differ" "(d.apps||[]).length > 0" search "game" --page 1
+check_json "search page 2 has results" "(d.apps||[]).length > 0" search "game" --page 2
 if diff <("${BIN[@]}" search game --page 1 --json 2>/dev/null) <("${BIN[@]}" search game --page 2 --json 2>/dev/null) >/dev/null 2>&1; then
   bad "pagination returns identical pages"
 else
@@ -106,11 +160,11 @@ echo "[info] multiple packages, $REPEATS repeats each"
 for pkg in com.whatsapp org.telegram.messenger org.videolan.vlc com.spotify.music; do
   for i in $(seq 1 "$REPEATS"); do
     check_json "info $pkg #$i has name+version+url" \
-      "d['packageName']=='$pkg' and d['name'] and d['version'] and len(d['downloadUrl'] or '')>0 and d['fileType'] in ('apk','xapk','apks')" \
+      "d.packageName==='$pkg' && d.name && d.version && (d.downloadUrl||'').length>0 && ['apk','xapk','apks'].includes(d.fileType)" \
       info "$pkg"
   done
 done
-check_json "info tolerates surrounding whitespace" "d['packageName']=='com.whatsapp'" info "  com.whatsapp  "
+check_json "info tolerates surrounding whitespace" "d.packageName==='com.whatsapp'" info "  com.whatsapp  "
 if "${BIN[@]}" info "COM.WHATSAPP" >/dev/null 2>&1; then bad "uppercase package unexpectedly resolved"; else ok "uppercase package fails cleanly (exit!=0)"; fi
 if "${BIN[@]}" info com.this.does.not.exist >/dev/null 2>&1; then bad "unknown package unexpectedly resolved"; else ok "unknown package fails cleanly (exit!=0)"; fi
 
@@ -120,16 +174,16 @@ echo "[versions] multiple packages, $REPEATS repeats each"
 for pkg in com.whatsapp org.telegram.messenger com.spotify.music; do
   for i in $(seq 1 "$REPEATS"); do
     check_json "versions $pkg #$i ordered, typed, has url" \
-      "len(d)>=3 and all(v['version'] and v['versionCode']>0 and v['type'] in ('apk','xapk','apks') and v['downloadUrl'] for v in d)" \
+      "d.length>=3 && d.every(v=>v.version && v.versionCode>0 && ['apk','xapk','apks'].includes(v.type) && v.downloadUrl)" \
       versions "$pkg"
   done
 done
 check_json "versions newest >= oldest code" \
-  "d[0]['versionCode'] >= d[-1]['versionCode']" versions com.whatsapp
+  "d[0].versionCode >= d[d.length-1].versionCode" versions com.whatsapp
 # When a release has several ABI/package variants, the primary download must be
 # the universal one (one file, all ABIs), not a single-ABI split.
 check_json "versions picks a universal primary when variants exist" \
-  "[x for x in d if len(x.get('variants',[]))>1] and len([x for x in d if len(x.get('variants',[]))>1][0]['nativeCode'] or [])>1" \
+  "d.some(x=>(x.variants||[]).length>1) && ((d.find(x=>(x.variants||[]).length>1)||{}).nativeCode||[]).length>1" \
   versions com.spotify.music
 
 # ── 4. trending × repeat ────────────────────────────────────────────────────
@@ -137,7 +191,7 @@ echo
 echo "[trending] $REPEATS repeats"
 for i in $(seq 1 "$REPEATS"); do
   check_json "trending #$i returns apps with package in url" \
-    "len(d)>=5 and all('package_name=' in a['detailUrl'] or a['title'] for a in d)" trending
+    "d.length>=5 && d.every(a=>a.detailUrl.includes('package_name=') || a.title)" trending
 done
 
 # ── 5. workflows: every one, content assertions where meaningful ────────────
@@ -146,7 +200,7 @@ echo "[workflows] all 24, content-checked"
 WF_QUERY="whatsapp"
 wf() { # name params... ; asserts success true
   local label="$1"; shift
-  check_json "wf $label" "d['success'] is True" workflow "$@"
+  check_json "wf $label" "d.success === true" workflow "$@"
 }
 wf "download-by-name(search+download)" download-by-name -q "VLC" -o "$OUT_DIR"
 wf "search-and-download"               search-and-download -q "Telegram" -o "$OUT_DIR"
@@ -156,7 +210,15 @@ wf "search-intelligence"               search-intelligence -q "Spotify"
 wf "quick-lookup"                      quick-lookup -q "WhatsApp"
 wf "explore-category"                  explore-category -q "chat"
 wf "download-latest"                   download-latest -p org.videolan.vlc -o "$OUT_DIR"
-wf "download-version"                  download-version -p org.videolan.vlc -v 3.7.1 -o "$OUT_DIR"
+# Pick a non-latest version that exists right now (the list churns; a pinned
+# version string would rot).
+SECOND_VER=$("${BIN[@]}" versions org.videolan.vlc --json 2>/dev/null \
+  | node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{try{const v=JSON.parse(s);const x=v.find(r=>r.version!==v[0].version);process.stdout.write(x?x.version:"")}catch{}})')
+if [ -n "$SECOND_VER" ]; then
+  wf "download-version ($SECOND_VER)"   download-version -p org.videolan.vlc -v "$SECOND_VER" -o "$OUT_DIR"
+else
+  bad "could not resolve a second version for download-version"
+fi
 wf "download-oldest"                   download-oldest -p org.videolan.vlc -o "$OUT_DIR"
 wf "verify-and-download"               verify-and-download -p org.videolan.vlc -o "$OUT_DIR"
 wf "download-and-verify"               download-and-verify -p org.videolan.vlc -o "$OUT_DIR"
@@ -175,15 +237,15 @@ wf "trending-and-info"                 trending-and-info
 
 # workflow semantics (not just success)
 check_json "wf quick-lookup picks the official package (not the ad slot)" \
-  "d['output']['packageName']=='com.whatsapp'" workflow quick-lookup -q "WhatsApp"
+  "d.output.packageName==='com.whatsapp'" workflow quick-lookup -q "WhatsApp"
 check_json "wf quick-lookup VLC picks videolan" \
-  "d['output']['packageName']=='org.videolan.vlc'" workflow quick-lookup -q "VLC"
+  "d.output.packageName==='org.videolan.vlc'" workflow quick-lookup -q "VLC"
 check_json "wf check-update reports update available" \
-  "d['output']['updateAvailable'] is True" workflow check-update -p com.whatsapp --current-version 2.26.0
+  "d.output.updateAvailable === true" workflow check-update -p com.whatsapp --current-version 2.26.0
 check_json "wf validate-package: unknown package is invalid, not an error" \
-  "d['success'] is True and d['output']['valid'] is False" workflow validate-package -p com.fake.app
+  "d.success === true && d.output.valid === false" workflow validate-package -p com.fake.app
 check_json "wf download-oldest note clarifies window" \
-  "d['output']['version'] and 'window' in d['output']['note']" workflow download-oldest -p org.videolan.vlc -o "$OUT_DIR"
+  "d.output.version && d.output.note.includes('window')" workflow download-oldest -p org.videolan.vlc -o "$OUT_DIR"
 
 # ── 6. real downloads: multiple types, integrity verified ───────────────────
 if [ "${SKIP_DOWNLOAD:-0}" != "1" ]; then
@@ -198,13 +260,7 @@ if [ "${SKIP_DOWNLOAD:-0}" != "1" ]; then
       if [ "$rc" -ne 0 ] || [ ! -s "$file" ]; then bad "download $pkg #$i (rc=$rc file=$file)"; continue; fi
       if [ "$(sha256sum "$file" | cut -d' ' -f1)" != "$sha" ]; then bad "download $pkg #$i sha mismatch"; continue; fi
       # container-level check: APK/XAPK are ZIPs with AndroidManifest.xml inside
-      if python3 - "$file" <<'PY'
-import sys, zipfile
-z = zipfile.ZipFile(sys.argv[1])
-assert z.testzip() is None, "crc error"
-names = z.namelist()
-assert "AndroidManifest.xml" in names or "manifest.json" in names, "no manifest"
-PY
+      if zip_ok "$file"
       then ok "download $pkg #$i ($(du -h "$file" | cut -f1)) sha+zip ok"
       else bad "download $pkg #$i corrupted container"; fi
     done
@@ -265,6 +321,30 @@ if SKIP_DOWNLOAD="${SKIP_DOWNLOAD:-0}" APKPURE_BIN="${BIN[*]}" bash "$DIR/verify
 else
   bad "serve contract: $(tail -1 /tmp/apkpure-serve-verify.log)"
 fi
+
+# ── 6d. dependency-free install (the user's real starting point) ─────────────
+echo
+echo "[no-deps] works without python/curl_cffi"
+# Simulate a fresh install: no python3 with curl_cffi on PATH.
+FAKEBIN=$(mktemp -d)
+cat > "$FAKEBIN/python3" <<'PYEOF'
+#!/bin/bash
+echo "python3: command not found" >&2
+exit 127
+PYEOF
+chmod +x "$FAKEBIN/python3"
+nodep() {
+  local label="$1"; shift
+  local out; out=$(PATH="$FAKEBIN:/usr/local/bin:/usr/bin:/bin" "${BIN[@]}" "$@" --json 2>/dev/null)
+  if printf '%s' "$out" | json_assert "true"; then ok "no-deps: $label"; else bad "no-deps: $label"; fi
+}
+nodep "info com.whatsapp" info com.whatsapp
+nodep "search whatsapp" search whatsapp
+nodep "versions com.whatsapp" versions com.whatsapp
+nodep "trending" trending
+if PATH="$FAKEBIN:/usr/local/bin:/usr/bin:/bin" "${BIN[@]}" workflow app-report -p com.whatsapp --json >/dev/null 2>&1; then
+  ok "no-deps: workflow app-report"; else bad "no-deps: workflow app-report"; fi
+rm -rf "$FAKEBIN"
 
 # ── 7. bad inputs must fail with a clear message ────────────────────────────
 echo

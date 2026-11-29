@@ -41,6 +41,15 @@ t "$(grep -c '"type":"state:updated"' /tmp/ev.log)" 4 sse-state
 # clients cleanup — wait past the SSE stream's own lifetime before checking
 sleep 6
 t "$(curl -s --noproxy '*' -m 3 $B/api/status | python3 -c 'import json,sys;print(json.load(sys.stdin)["clients"])')" 0 clients-cleanup
+# Launching a second server on the same busy port must fail with a clear
+# message and a non-zero exit, not an unhandled Node stack trace.
+OUT2=$("${BINARR[@]}" serve --port $PORT 2>&1 | grep -v "Warning\|trace-warnings")
+if echo "$OUT2" | grep -qi "already in use"; then
+  pass=$((pass+1))
+else
+  fail=$((fail+1)); echo "FAIL port-in-use message: $(echo "$OUT2" | tail -1)"
+fi
+
 kill $SRV 2>/dev/null
 echo "serve cases: $pass passed, $fail failed"
 [ $fail -eq 0 ]
