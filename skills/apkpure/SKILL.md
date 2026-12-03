@@ -1,6 +1,6 @@
 ---
 name: apkpure
-description: "Search, get info, list versions, and download Android APK files from APKPure. Use when the user asks to: (1) search for Android apps by name or keyword, (2) get detailed app information (version, developer, description, download URL), (3) list all available versions of an app, (4) download APK/XAPK files to local disk, (5) find trending apps, (6) run composable workflows for one-step operations. Supports auto-detection of local Clash proxy for GFW environments. Complete workflow: search → info → versions → download."
+description: "Search, inspect, and download Android APK/XAPK files from APKPure. Use when the user wants to (1) search apps by name or keyword, (2) get app details (version, developer, size, rating, download URL), (3) list versions including ABI variants, (4) download APK/XAPK to disk with SHA-256 verification, (5) list trending apps, or (6) run one of 24 composable workflows (download-by-name, app-intelligence, security-scan, batch-download, version-audit, ...). Works with no login, no proxy, and no extra runtime dependency; every download is checked against the API-declared size and SHA-256, with automatic retry on CDN failures."
 ---
 
 # APKPure — Android APK Search & Download
@@ -30,6 +30,12 @@ claude plugin install apkpure@ApkPureSkills
 
 > **Note:** The npm package name `apkpure` is taken by an unrelated project. Do not use `npm install -g apkpure` or `npx apkpure` — those will install a different package.
 
+Standalone install for any client that reads a skills directory:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/android-security-engineer/ApkPureSkills/main/skills/apkpure/scripts/install-skill.sh | bash
+```
+
 ## Quick Start
 
 ```bash
@@ -38,6 +44,20 @@ apkpure info org.telegram.messenger
 apkpure versions org.telegram.messenger
 apkpure download org.telegram.messenger
 ```
+
+## Invoking the CLI
+
+Try these in order — the first that works is the right one for this install:
+
+1. `apkpure <command>` — on `PATH` after a plugin install (restart the client
+   once) or after `install-skill.sh`.
+2. Installed skill copy:
+   `bash "$HOME/.claude/skills/apkpure/scripts/apkpure.sh" <command>`
+   (use your skills root instead of `~/.claude/skills` if you installed
+   elsewhere).
+3. The plugin's own `bin/` launcher:
+   `bash "$(ls -d ~/.claude/plugins/cache/*/apkpure/*/bin/apkpure | head -1)" <command>`
+4. A source checkout: `node dist/cli.cjs <command>`.
 
 ## Workflow: Search → Info → Versions → Download
 

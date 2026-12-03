@@ -1,5 +1,40 @@
 # Changelog
 
+## 1.0.6 — CDN resilience made explicit and verified
+
+Downloads now verify the finished file against the **API-declared byte size and
+SHA-256** before accepting it, retry up to 4 times with backoff on any transient
+CDN failure (403/5xx, socket reset, truncation, hash mismatch), re-fetch a fresh
+signed URL between attempts (CDN links expire), and only fall back to the
+browser-fingerprint transport within each attempt. Permission/no-space errors
+still fail fast.
+
+Verified by fault injection, not assertion: a local server that truncates the
+first response was retried to a complete 10 000-byte file; a deliberately wrong
+expected SHA-256 was rejected on all 4 attempts and left no stray file; the
+unit suite injects truncation, corruption, 403, 503, socket reset and zero-byte
+responses.
+
+Also:
+- `install.sh` rewritten: it checked for the wrong artifact (`dist/cli.js`) and
+  recommended `npx apkpure`, which installs an unrelated npm package. It now
+  links the real `bin/apkpure` into PATH.
+- `bin/apkpure` and the skill's script launcher resolve symlinks, so an
+  installed symlink on PATH still finds `dist/`.
+- README reworked for listing on skill hubs (requirements matrix, reliability
+  section, FAQ, contributing); added `skill-manifest.json`.
+- `skills/apkpure/scripts/install-skill.sh`: one-line, self-contained installer
+  for non-Claude-Code clients (`curl … | bash`). It ships the skill plus a
+  bundled CLI (no `node_modules`), refuses to install if the CLI does not start,
+  backs up the previous copy, and links `apkpure` onto PATH. `bin/install-skill.sh`
+  runs the same installer from a plugin checkout without downloading.
+- `skills/apkpure/scripts/apkpure.sh` now finds the bundled CLI in either layout
+  (installed skill `dist/` or repo root), so an installed skill works from any
+  directory.
+- README split into `README.md` (English, default) and `README.zh-CN.md`
+  (简体中文), with the marketplace install at the top and a copy-paste prompt
+  for one-click skill installation on other agent clients.
+
 ## 1.0.5 — works on a bare install (no python/curl_cffi)
 
 The most common "installed it and it doesn't work" case: a user installs the

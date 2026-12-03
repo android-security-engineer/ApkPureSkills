@@ -1,82 +1,161 @@
-# apkpure
+# APKPure Skills — `apkpure`
 
-CLI & SDK to search, inspect, and download Android APKs/XAPKs from [APKPure](https://apkpure.com) — zero config, no proxy needed.
+**English** · [简体中文](README.zh-CN.md)
+
+A Claude Code **skill/plugin + CLI + TypeScript SDK** to search, inspect, and
+download Android APKs/XAPKs from [APKPure](https://apkpure.com). Works with no
+login, no proxy, and no extra runtime dependency; downloads are verified
+end-to-end against the API's declared size and SHA-256.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Node.js >=20](https://img.shields.io/node/v/apkpure.svg)](https://nodejs.org/)
-
-```bash
-apkpure search telegram
-```
-
-No install, no setup, no VPN. The default Android mobile-API path talks to
-APKPure's app backend directly — verified working over a plain connection.
+[![Live-tested](https://img.shields.io/badge/live--tested-74%20cases%20passing-brightgreen)](#verifying-it-actually-works)
+[![Workflows](https://img.shields.io/badge/workflows-24-blue)](#workflows)
 
 ---
 
 ## Install
 
-### Claude Code (Recommended)
+### 1. Claude Code — plugin (recommended)
+
+Two commands inside Claude Code (or a shell where the `claude` CLI works):
 
 ```bash
-# Add the marketplace
 claude plugin marketplace add android-security-engineer/ApkPureSkills
-
-# Install the plugin
 claude plugin install apkpure@ApkPureSkills
 ```
 
-This installs the `apkpure` skill with 24 built-in workflows, slash commands, and auto-detection — directly inside Claude Code.
+Restart Claude Code (or start a new session) so the plugin's `bin/` lands on
+`PATH`. You then get the `/apkpure` slash command, the `apkpure` skill with all
+24 workflows, and the `apkpure` CLI.
 
-### From Source
+<details>
+<summary>No <code>claude</code> CLI? Do it inside the app</summary>
+
+In an interactive Claude Code session, just send **`/plugin`** and follow the
+prompts: *Marketplace* → `android-security-engineer/ApkPureSkills` → install
+`apkpure`. Or paste this into the AI and let it run the two commands above.
+</details>
+
+Update and clean-up:
+
+```bash
+claude plugin update apkpure@ApkPureSkills   # restart to apply
+claude plugin uninstall apkpure@ApkPureSkills
+```
+
+### 2. Any other agent client — prompt-based skill install
+
+For clients that are not Claude Code (other agent CLIs, IDE agents, web agents,
+custom assistants) but read a skills directory such as `~/.claude/skills/`:
+paste the prompt below into the agent. It installs a **self-contained** copy of
+the skill (bundled CLI included, no `npm install`, no `node_modules`) and puts
+`apkpure` on `PATH`.
+
+> **Copy this prompt:**
+>
+> ```text
+> Install the APKPure agent skill on this machine.
+>
+> Run exactly this command, then show me its output:
+>
+>   curl -fsSL https://raw.githubusercontent.com/android-security-engineer/ApkPureSkills/main/skills/apkpure/scripts/install-skill.sh | bash
+>
+> What it does (read before running):
+>   - Downloads the skill from the android-security-engineer/ApkPureSkills repository.
+>   - Installs a self-contained copy into ~/.claude/skills/apkpure/ (SKILL.md, references/, and
+>     a bundled dist/cli.cjs so no npm install or node_modules is needed).
+>   - Links `apkpure` into ~/.local/bin/ and creates ~/.apkpure/downloads/.
+>   - It does not read or write anything else. Node.js >= 20 is required.
+>
+> Customise by appending flags to the pipeline:
+>   | bash -s -- --dest <skills-root> --bin-dir <path-dir> --ref <branch-or-tag> --no-link
+>
+> After it finishes:
+>   1. Verify with: apkpure doctor
+>   2. Tell me the installed version (apkpure --version) and whether PATH needs a reload.
+>   3. Load the skill: read <skills-root>/apkpure/SKILL.md, then use it for Android APK
+>     search/download requests (run `apkpure <command>`, never a browser).
+> ```
+
+The same one-liner works by hand, with no agent involved:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/android-security-engineer/ApkPureSkills/main/skills/apkpure/scripts/install-skill.sh | bash
+```
+
+The installer is idempotent: a re-run moves the old copy to `apkpure.bak-<timestamp>`
+and replaces it. It refuses to install a copy whose CLI does not start.
+
+### 3. From source (a checkout you want to run directly)
+
+`dist/` is committed, so a clone already runs — no build needed:
 
 ```bash
 git clone https://github.com/android-security-engineer/ApkPureSkills.git
 cd ApkPureSkills
-npm install && npm run build
-
-# Use the CLI directly
-node dist/cli.cjs search telegram
+./bin/apkpure search telegram        # runs dist/cli.cjs; works even via a symlink
+./install.sh                         # optional: links apkpure into ~/.local/bin
 ```
 
-> **Note:** The npm package name `apkpure` is already taken by another project. `npm install -g apkpure` and `npx apkpure` will install a different, unrelated package. Use the Claude Code skill installation or build from source instead.
+Rebuild after editing the source with `npm install && npm run build`.
+
+> **Note:** The npm package name `apkpure` is owned by an **unrelated** project.
+> Do **not** run `npm install -g apkpure` or `npx apkpure` — those install a
+> different package. Use the marketplace plugin, the installer above,
+> `install.sh`, or `bin/apkpure`.
+
+### What each method ships
+
+| Method | Skill | `apkpure` CLI | Slash command | Auto-updates |
+| --- | :---: | :---: | :---: | :---: |
+| Claude Code plugin | ✅ | ✅ `bin/` on PATH | ✅ `/apkpure` | `claude plugin update` |
+| Prompt / `install-skill.sh` | ✅ self-contained | ✅ linked into `~/.local/bin` | — | re-run installer |
+| Clone + `install.sh` | ✅ (in repo) | ✅ linked | — | `git pull` |
+
+| Feature | How |
+| --- | --- |
+| 🔍 Search / info / versions | Mobile app backend, relevance-ranked, official app first |
+| ⬇️ Download APK/XAPK/APKS | SHA-256 + size verified, auto-retry on CDN failure |
+| 🔥 Trending, version history | Mobile home-rank feed and version-history endpoints |
+| 🧩 24 workflows | `download-by-name`, `app-intelligence`, `security-scan`, `batch-download`, … |
+| 🧠 Agent-native | Headless CLI/JSON + programmatic SDK + local HTTP/SSE server |
+| 🛡️ Self-diagnosing | `doctor` and `contracts` detect protocol drift before it breaks you |
 
 ---
 
 ## Quick Start
 
-After installing as a Claude Code skill, use the `/apkpure` command:
+Inside Claude Code (after the plugin install):
 
 ```
 /apkpure search telegram
 ```
 
-Or use the CLI directly if building from source:
+Or use the CLI directly (after any install method):
 
 ```bash
 # Search
-node dist/cli.cjs search "whatsapp"
-node dist/cli.cjs search "微信" --page 2
+apkpure search "whatsapp"
+apkpure search "微信" --page 2
 
 # Get app details (includes supported CPU architectures)
-node dist/cli.cjs info com.whatsapp
+apkpure info com.whatsapp
 
 # List all versions
-node dist/cli.cjs versions org.telegram.messenger
+apkpure versions org.telegram.messenger
 
 # Download latest APK/XAPK
-node dist/cli.cjs download com.whatsapp
+apkpure download com.whatsapp
 
-# Download a specific version
-node dist/cli.cjs download org.telegram.messenger -v 10.5.1
-
-# Download to a custom directory
-node dist/cli.cjs download com.whatsapp -o ~/Downloads
+# Download a specific version to a custom directory
+apkpure download org.telegram.messenger -v 10.5.1 -o ~/Downloads
 
 # Output as JSON (for scripting)
-node dist/cli.cjs search telegram --json
-node dist/cli.cjs info com.whatsapp --json
+apkpure search telegram --json
 ```
+
+Running a checkout without linking it: `node dist/cli.cjs <command>`.
 
 ---
 
@@ -153,6 +232,25 @@ connectivity test against apkpure.com. Run it first when search/download fails.
 apkpure doctor
 ```
 
+#### `contracts`
+
+Probe the mobile API response shapes and report field drift. See
+[Protocol Drift Detection](#protocol-drift-detection).
+
+```bash
+apkpure contracts           # per-route OK / drift / error
+apkpure contracts --json    # machine-readable; exits 1 on drift
+```
+
+#### `serve`
+
+Start the local HTTP API + SSE server for GUI control mode (default port 13456).
+
+```bash
+apkpure serve --port 13456
+curl -s http://127.0.0.1:13456/api/status
+```
+
 ---
 
 ## Data Sources: Android (default) · Web · iOS (not available)
@@ -181,8 +279,8 @@ web fallback. If the mobile version-history request fails in `auto` mode,
 behind Cloudflare — when it is unreachable in your network, Android-default
 commands still work; only `-m web` (and auto-mode version fallback) are
 affected. `apkpure doctor` tests both channels separately, so a website block
-does not look like a total outage. Install `pip install curl_cffi` for the best website-channel
-reliability.
+does not look like a total outage. Install `pip install curl_cffi` for the best
+website-channel reliability.
 
 **iOS:** not available — APKPure has no iOS store protocol to implement against
 (the APKPure iOS app is a dual-install hub, not a store frontend of its own).
@@ -192,12 +290,54 @@ identifiers only. If you need an iOS-specific result set, use a dedicated iOS
 store (e.g. Apple's App Store API); this tool intentionally does not simulate
 one.
 
+## Reliability Under a Flaky CDN
+
+Downloads are not fire-and-forget. APKPure's CDN occasionally serves a truncated
+body, an error page with `200`, or a stale-token `403`. Every download is
+handled as follows:
+
+1. **End-to-end integrity** — the API states each asset's exact byte size and
+   SHA-256, and the file on disk must match **both** before it is accepted. A
+   short/long body or a corrupt-but-full-length file is rejected, not silently
+   kept.
+2. **Retry with backoff** — up to 4 attempts (0.6 s → 5.4 s). Retryable:
+   `403/404/408/429/5xx`, socket reset, TLS blip, size/sha mismatch. Not retried:
+   permission/no-space errors (they surface immediately).
+3. **Fresh signed URL** — on a retry the client re-asks the API for a new
+   download URL, because CDN links are signed and short-lived; hammering an
+   expired URL would just fail again.
+4. **Transport fallback** — a plain-Node attempt that gets JA3-blocked retries
+   with the browser-fingerprint transport.
+5. **Atomic publish** — the file is written to a unique per-process temp file
+   and renamed into place, so concurrent sessions and interrupted downloads never
+   leave a half-written `.apk`.
+
+This is verified by fault injection, not just asserted: `verify-live.sh` compares
+each downloaded file against the API's declared SHA-256 and size, and the unit
+suite injects truncation, corruption, `403`, `503`, socket resets and zero-byte
+responses.
+
+## Requirements & Support Matrix
+
+| Requirement | Value |
+| --- | --- |
+| Runtime | Node.js **>= 20** (bundled, self-contained `dist/cli.cjs`) |
+| Extra dependencies | **None** for search/info/versions/trending/download |
+| Optional | python + `curl_cffi` (or curl-impersonate) — only for the website channel (`-m web`) |
+| OS | Linux, macOS, Windows (paths, symlinks, rename semantics handled) |
+| Network | No proxy required for the default mobile API; proxy auto-detected if present |
+| Login/API key | None |
+
 ## Verifying It Actually Works
 
-`scripts/verify-live.sh` runs the real API and CDN (not mocks) across many
-cases — several queries, packages, both file types, every workflow, real
-downloads with SHA256 + zip integrity, concurrent downloads, HTTP/SSE
-contract, and SDK parity — repeating read-only cases to catch flakiness:
+`scripts/verify-live.sh` hits the real API and CDN (not mocks) across ~74
+cases — several queries and packages, both file types, **every one of the 24
+workflows**, real downloads checked against the **API-declared SHA-256 and
+size** plus zip structure, concurrent same-directory downloads, the HTTP/SSE
+contract, SDK/handler parity, **a no-dependency install** (no python on PATH),
+and error-message checks — repeating read-only cases to catch flakiness. The
+unit suite additionally covers CDN fault injection (truncation, corruption,
+403/503, socket reset, zero-byte).
 
 ```bash
 npm run verify:live         # full (includes downloads)
@@ -248,14 +388,13 @@ APKPure has two front doors with different protection:
   **Cloudflare** TLS-fingerprinting (JA3/JA4) — plain Node/OpenSSL requests are
   blocked regardless of the HTTP headers they send. The tool solves this in
   layers:
-
-- **Search & info** default to the mobile API (`hyapi.pureapk.com`), which the
-  SDK reaches with browser-TLS impersonation + genuine-IP resolution (see
-  above), so they work with zero setup.
-- **Web-scraping fallback & downloads** use a real browser TLS fingerprint via an
-  external impersonation backend when one is installed, and fall back to Node
-  (with a full Chrome header set) otherwise. If Cloudflare blocks the fallback,
-  you get an actionable error instead of silent junk HTML.
+  - **Search & info** default to the mobile API (`hyapi.pureapk.com`), which the
+    SDK reaches with browser-TLS impersonation + genuine-IP resolution (see
+    above), so they work with zero setup.
+  - **Web-scraping fallback & downloads** use a real browser TLS fingerprint via
+    an external impersonation backend when one is installed, and fall back to
+    Node (with a full Chrome header set) otherwise. If Cloudflare blocks the
+    fallback, you get an actionable error instead of silent junk HTML.
 
 Install **one** backend for maximum reliability — it's auto-detected, no config:
 
@@ -273,7 +412,8 @@ Verify with `apkpure doctor`. Optional overrides: `APKPURE_IMPERSONATE`
 
 ## Workflows
 
-24 built-in workflows for common multi-step operations. Each workflow chains multiple SDK calls into a single command.
+24 built-in workflows for common multi-step operations. Each workflow chains
+multiple SDK calls into a single command.
 
 ### Listing Workflows
 
@@ -428,8 +568,6 @@ const result = await handleSkillRequest({
 
 Supported actions: `search`, `info`, `download`, `versions`, `trending`, `workflow`, `list-workflows`.
 
----
-
 ### SDK Types
 
 ```typescript
@@ -492,6 +630,66 @@ interface DownloadResult {
   sha256: string;
 }
 ```
+
+---
+
+## FAQ
+
+**Do I need a proxy or VPN?** No. The default Android mobile API is reached
+directly; a local proxy (Clash etc.) is auto-detected and used if present.
+
+**Do I need python / curl_cffi?** No. Everything except the website channel
+(`-m web`) works on plain Node. Install `curl_cffi` only if you need web scraping.
+
+**Which install method should I pick?** Claude Code → the marketplace plugin
+(three word commands, auto-updates). Any other agent client → the prompt in
+[Install](#install), which runs `install-skill.sh`. Custom setups → clone +
+`install.sh`.
+
+**Is `apkpure` on PATH after the plugin install?** Yes, via the plugin's `bin/`
+directory — restart Claude Code once after installing. If it is still not found,
+invoke `bash "$(ls -d ~/.claude/plugins/cache/*/apkpure/*/bin/apkpure | head -1)"`.
+
+**Why does `-m web` fail?** The apkpure.com website is behind a Cloudflare
+JA3/JA4 fingerprint gate that blocks non-browser TLS. The default channel does
+not touch it.
+
+**Is the downloaded file safe / complete?** Each download is checked against the
+asset's API-declared byte size and SHA-256; a truncated or corrupt file is
+rejected and retried. The result includes the SHA-256 so you can verify it
+independently.
+
+**Why is the trending feed not the website's "24h" list?** That page is
+Cloudflare-blocked; the tool uses the mobile home-rank feed instead.
+
+**Does it violate APKPure's terms?** This tool speaks the same public endpoints
+the APKPure Android app uses. Respect APKPure's terms and the apps' licenses; you
+are responsible for what you download and how you use it.
+
+**A field/route changed and results look empty.** Run `apkpure contracts` — it
+reports exactly which expected field disappeared.
+
+## Publishing to Skill Hubs
+
+This repo is packaged to drop into any Agent Skill hub: a single
+`skills/apkpure/SKILL.md`, a self-contained `dist/cli.cjs`, a one-line
+`install-skill.sh`, a hub manifest (`skill-manifest.json`), and the Claude Code
+plugin/marketplace manifests. See [docs/PUBLISHING.md](docs/PUBLISHING.md) for
+the checklist, frontmatter rules, version-consistency list, and the npm-name
+caveat.
+
+## Contributing & Development
+
+```bash
+npm install
+npm run build        # tsup → self-contained dist/cli.cjs
+npm test             # 277 unit tests (incl. CDN fault injection)
+npm run verify:live  # ~74 live cases against the real API/CDN
+```
+
+`dist/` is committed so the plugin works straight from a clone with no build
+step. The skill lives in `skills/apkpure/SKILL.md`; protocol notes and drift
+diagnostics are in `skills/apkpure/references/`.
 
 ---
 
