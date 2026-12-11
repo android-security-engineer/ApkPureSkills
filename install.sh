@@ -1,67 +1,50 @@
-#!/bin/bash
-# APKPure Skills Plugin Installer
-# Installs the apkpure CLI tool globally so the skill can use it
+#!/usr/bin/env bash
+# APKPure Skills — local installer (for a source checkout).
+#
+# Most users should install via the Claude Code marketplace instead:
+#   claude plugin marketplace add android-security-engineer/ApkPureSkills
+#   claude plugin install apkpure@ApkPureSkills
+#
+# This script is only for a git clone you want to run directly. It builds the
+# self-contained CLI and symlinks it onto PATH. It deliberately does NOT use
+# `npm install -g` or `npx`: the npm package name `apkpure` is owned by an
+# unrelated project.
+set -euo pipefail
 
-set -e
-
-echo "Installing APKPure Skills Plugin..."
-
-# Check Node.js
-if ! command -v node &>/dev/null; then
-  echo "✗ Node.js is required but not installed. Please install Node.js >= 20."
-  exit 1
-fi
-
-NODE_VERSION=$(node -v | sed 's/v//' | cut -d. -f1)
-if [ "$NODE_VERSION" -lt 20 ]; then
-  echo "✗ Node.js >= 20 is required. Current: $(node -v)"
-  exit 1
-fi
-
-# Build the project first
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-if [ ! -d "$SCRIPT_DIR/node_modules" ]; then
-  echo "Installing dependencies..."
-  (cd "$SCRIPT_DIR" && npm install --production=false)
+if ! command -v node >/dev/null 2>&1; then
+  echo "✗ Node.js >= 20 is required." >&2
+  exit 1
 fi
-
-if [ ! -f "$SCRIPT_DIR/dist/cli.js" ]; then
-  echo "Building project..."
-  (cd "$SCRIPT_DIR" && npm run build)
-fi
-
-# Install apkpure CLI globally from the local package
-if [ -f "$SCRIPT_DIR/dist/cli.js" ]; then
-  # Install from local dist
-  npm install -g "$SCRIPT_DIR" 2>/dev/null || {
-    echo "⚠ Global install failed (may need sudo). The skill will use npx instead."
-    echo "  To install manually: sudo npm install -g $SCRIPT_DIR"
-  }
-  echo "✓ APKPure CLI installed from local package"
-elif command -v npx &>/dev/null; then
-  echo "✓ npx available — will use npx apkpure for commands"
-else
-  echo "✗ Neither npm install nor npx is available"
+NODE_MAJOR=$(node -v | sed 's/^v//' | cut -d. -f1)
+if [ "$NODE_MAJOR" -lt 20 ]; then
+  echo "✗ Node.js >= 20 is required. Current: $(node -v)" >&2
   exit 1
 fi
 
-# Verify installation
-if command -v apkpure &>/dev/null; then
-  echo "✓ apkpure CLI available: $(apkpure --version 2>/dev/null || echo 'installed')"
-elif command -v npx &>/dev/null; then
-  echo "✓ Will use: npx apkpure"
+# The published CLI is dist/cli.cjs (self-contained, no runtime deps).
+if [ ! -f "$SCRIPT_DIR/dist/cli.cjs" ]; then
+  echo "Building the CLI (dist/ is normally committed; building from source)..."
+  (cd "$SCRIPT_DIR" && npm install --production=false && npm run build)
 fi
 
-# Set up default download directory
+BIN="$SCRIPT_DIR/bin/apkpure"
+chmod +x "$BIN" 2>/dev/null || true
+
+# Prefer a PATH symlink into a writable dir; otherwise print the exact command.
+TARGET_DIR="${APKPURE_INSTALL_DIR:-$HOME/.local/bin}"
+mkdir -p "$TARGET_DIR"
+ln -sf "$BIN" "$TARGET_DIR/apkpure"
+
+echo "✓ Linked: $TARGET_DIR/apkpure -> $BIN"
+if ! echo ":$PATH:" | grep -q ":$TARGET_DIR:"; then
+  echo "  Add it to PATH:  export PATH=\"$TARGET_DIR:\$PATH\""
+fi
+
 DOWNLOAD_DIR="${HOME}/.apkpure/downloads"
 mkdir -p "$DOWNLOAD_DIR"
 echo "✓ Download directory: $DOWNLOAD_DIR"
 
-echo ""
-echo "Installation complete!"
-echo ""
-echo "Quick start:"
-echo "  npx apkpure search telegram"
-echo "  npx apkpure workflow download-by-name -q \"Telegram\""
-echo "  npx apkpure workflow app-intelligence -p org.telegram.messenger"
+echo
+echo "Verify with:  apkpure doctor && apkpure info com.whatsapp"

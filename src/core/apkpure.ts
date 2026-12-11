@@ -139,6 +139,7 @@ function mapMobileVariant(entry: MobileVersionEntry): AppVersionVariant | null {
       entry.asset?.size === undefined ? undefined : String(entry.asset.size),
     type: versionType(entry.asset?.type),
     nativeCode: entry.native_code,
+    sha256: entry.asset?.file_sha256,
   };
 }
 
@@ -550,6 +551,8 @@ export class ApkPure {
           (d.asset?.type?.toLowerCase() as "apk" | "xapk" | "apks") ?? "apk",
         screenshots: extractScreenshotUrls(d.screenshots),
         nativeCode: d.native_code,
+        fileSize: d.asset?.size === undefined ? undefined : Number(d.asset.size) || undefined,
+        sha256: d.asset?.file_sha256,
       };
     } catch (err) {
       if (useFallback(this.config)) {
@@ -606,6 +609,11 @@ export class ApkPure {
 
     let downloadUrl = detail.downloadUrl;
     let fileType = detail.fileType;
+    // Integrity expectations: the API states the exact size and SHA-256 of the
+    // asset. Handing them to the downloader lets it reject a CDN that serves a
+    // truncated/corrupt body while still claiming success.
+    let expectedSize = detail.fileSize;
+    let expectedSha256 = detail.sha256;
 
     if (options.version && options.version !== detail.version) {
       const versions = await this.getVersions(packageName);
@@ -625,9 +633,33 @@ export class ApkPure {
         if (directUrl) downloadUrl = directUrl;
       }
       fileType = target.type;
+      const size = target.fileSize ? Number(target.fileSize) : NaN;
+      if (Number.isFinite(size) && size > 0) expectedSize = size;
+      expectedSha256 = target.sha256 ?? expectedSha256;
     }
 
-    return downloadApk(downloadUrl, packageName, version, fileType, options, this.config.proxy);
+    // The first response's asset only describes the *latest* version. For a
+    // requested older version those expectations would be wrong, so drop them
+    // unless they came from the matching version entry.
+    if (options.version && options.version !== detail.version && !expectedSha256) {
+      expectedSize = undefined;
+    }
+
+    return downloadApk(downloadUrl, packageName, version, fileType, {
+      ...options,
+      expectedSize: options.expectedSize ?? expectedSize,
+      expectedSha256: options.expectedSha256 ?? expectedSha256,
+      // CDN links are signed and short-lived; on a retry, re-ask the API for a
+      // fresh URL instead of hammering an expired one.
+      refreshUrl: options.refreshUrl ?? (async () => {
+        try {
+          const fresh = await this.mobile.getDetail(packageName);
+          return fresh.app_detail?.asset?.url;
+        } catch {
+          return undefined;
+        }
+      }),
+    }, this.config.proxy);
   }
 
   async trending(): Promise<TrendingApp[]> {

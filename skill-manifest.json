@@ -1,0 +1,46 @@
+{
+  "$schema": "https://agent-skills.dev/schema/skill-manifest-1.json",
+  "name": "apkpure",
+  "displayName": "APKPure Skills",
+  "version": "1.0.6",
+  "summary": "Search, inspect, and download Android APKs/XAPKs from APKPure — CLI, SDK, 24 workflows, integrity-verified downloads, protocol-drift self-diagnostics.",
+  "description": "A Claude Code skill/plugin, CLI, and TypeScript SDK for APKPure. Search apps, get details, list versions (with ABI variants), download APK/XAPK/APKS with end-to-end SHA-256 and size verification, list trending apps, and run 24 composable workflows. Works headless (CLI/JSON), as an SDK, or as a local HTTP/SSE server.",
+  "license": "MIT",
+  "author": {
+    "name": "android-security-engineer",
+    "url": "https://github.com/android-security-engineer"
+  },
+  "homepage": "https://github.com/android-security-engineer/ApkPureSkills",
+  "repository": "https://github.com/android-security-engineer/ApkPureSkills",
+  "keywords": [
+    "apk", "apkpure", "xapk", "android", "download", "app-store",
+    "reverse-engineering", "security", "cli", "sdk", "workflows", "agent"
+  ],
+  "categories": ["development", "security", "automation"],
+  "entrypoints": {
+    "skill": "skills/apkpure/SKILL.md",
+    "command": "bin/apkpure",
+    "cli": "dist/cli.cjs",
+    "sdk": "dist/index.js",
+    "server": "apkpure serve --port 13456"
+  },
+  "requirements": {
+    "runtime": "node >= 20",
+    "extraDependencies": "none",
+    "optional": ["python + curl_cffi (website channel only)"],
+    "auth": "none",
+    "network": "no proxy required for the default channel"
+  },
+  "capabilities": [
+    "search", "info", "versions", "download", "trending",
+    "workflows (24)", "json output", "http+server-sent-events", "sdk",
+    "sha256-verified downloads", "protocol drift diagnostics"
+  ],
+  "verification": {
+    "unitTests": 277,
+    "liveCases": "~74",
+    "liveVerifier": "scripts/verify-live.sh",
+    "cdnFaultInjection": ["truncation", "corruption", "403", "503", "socket reset", "zero-byte"]
+  },
+  "platforms": ["linux", "macos", "windows"]
+}

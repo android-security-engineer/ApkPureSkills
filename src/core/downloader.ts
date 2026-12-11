@@ -9,58 +9,79 @@ import type { DownloadOptions, DownloadResult } from "../types/index.js";
 const ANDROID_UA =
   "Dalvik/2.1.0 (Linux; U; Android 14; SM-G955F Build/AP2A.240805.005)";
 
-/** Fetch with progress, retrying transient failures, then fall back to the
- * impersonation transport. A partial write is always cleaned up before retry so
- * a resumed `.part` never mixes bytes from two attempts. */
-async function fetchApkFile(
+/** The CDN answers a stale/unknown token (or a rate limit) with these. */
+const RETRYABLE_HTTP = new Set([403, 404, 408, 425, 429, 500, 502, 503, 504]);
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+function clean(tmpPath: string): void {
+  if (existsSync(tmpPath)) {
+    try { unlinkSync(tmpPath); } catch { /* ignore */ }
+  }
+}
+
+function isRetryable(err: unknown): boolean {
+  const m = err instanceof Error ? err.message : String(err);
+  // Permission / no-space errors are permanent; everything else a CDN can throw
+  // (expired token, error page, truncation, socket reset) is worth retrying.
+  if (/EACCES|ENOSPC|EISDIR/.test(m)) return false;
+  const status = Number(m.match(/Download failed: HTTP (\d{3})/)?.[1] ?? 0);
+  if (status) return RETRYABLE_HTTP.has(status);
+  return true;
+}
+
+/**
+ * Download one attempt and verify the finished file against the API's declared
+ * size and SHA-256. A CDN that serves a truncated body (content-length lies) or
+ * a corrupt-but-full-length file is rejected here, not silently accepted.
+ */
+async function attemptDownload(
   url: string,
   tmpPath: string,
   proxy: string,
-  onProgress?: (d: number, t: number) => void
+  options: DownloadOptions,
 ): Promise<void> {
-  const clean = () => { if (existsSync(tmpPath)) { try { unlinkSync(tmpPath); } catch { /* ignore */ } } };
-
-  let lastError: unknown;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      await downloadFile(url, tmpPath, {
-        headers: { "User-Agent": ANDROID_UA, Accept: "*/*" },
-        proxy,
-        onProgress,
-      });
-      return;
-    } catch (err) {
-      lastError = err;
-      clean();
-      if (attempt === 0) await new Promise((r) => setTimeout(r, 800));
-    }
-  }
-
-  // Plain Node fetch failed twice (expired token, CDN hiccup, or a JA3 gate);
-  // try the browser-fingerprint transport with its own retry before surfacing
-  // the error. Four attempts total, so a single transient CDN reset on an
-  // otherwise-good link does not fail the download.
-  let webError: unknown;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  try {
+    await downloadFile(url, tmpPath, {
+      headers: { "User-Agent": ANDROID_UA, Accept: "*/*" },
+      proxy,
+      onProgress: options.onProgress,
+    });
+  } catch (err) {
+    clean(tmpPath);
+    // The plain-Node transport can hit a JA3 gate on some CDNs; retry with the
+    // browser-fingerprint transport before giving up on this attempt.
     try {
       await webDownload(url, tmpPath, {
         headers: { "User-Agent": ANDROID_UA, Accept: "*/*" },
         proxy,
-        onProgress,
+        onProgress: options.onProgress,
       });
-      return;
-    } catch (err) {
-      webError = err;
-      clean();
-      if (attempt === 0) await new Promise((r) => setTimeout(r, 1200));
+    } catch (webErr) {
+      clean(tmpPath);
+      const direct = err instanceof Error ? err.message : String(err);
+      const web = webErr instanceof Error ? webErr.message : String(webErr);
+      throw new Error(direct && direct !== web ? `${web} (direct: ${direct})` : web);
     }
   }
 
-  const reason = webError instanceof Error ? webError.message : String(webError);
-  const prior = lastError instanceof Error ? lastError.message : "";
-  throw new Error(
-    prior && prior !== reason ? `${reason} (direct attempt: ${prior})` : reason
-  );
+  if (!existsSync(tmpPath)) throw new Error("Download produced no file");
+  const size = statSync(tmpPath).size;
+  if (options.expectedSize && size !== options.expectedSize) {
+    clean(tmpPath);
+    throw new Error(
+      `Size mismatch: got ${size} bytes, expected ${options.expectedSize}`,
+    );
+  }
+  if (options.expectedSha256) {
+    const actual = await sha256File(tmpPath);
+    if (actual.toLowerCase() !== options.expectedSha256.toLowerCase()) {
+      clean(tmpPath);
+      throw new Error(
+        `SHA-256 mismatch: got ${actual}, expected ${options.expectedSha256}`,
+      );
+    }
+  }
 }
 
 export async function downloadApk(
@@ -69,42 +90,58 @@ export async function downloadApk(
   version: string,
   fileType: string,
   options: DownloadOptions,
-  proxy = ""
+  proxy = "",
 ): Promise<DownloadResult> {
   mkdirSync(options.outputDir, { recursive: true });
   const fileName =
     options.fileName ?? `${packageName}-${version}.${fileType}`;
   const filePath = join(options.outputDir, fileName);
-  // A per-process temp name. Several agent sessions routinely download the same
-  // package into the same directory at once; a shared `<file>.part` made them
-  // delete and rename each other's temp files (rename ENOENT / corrupt bytes).
+  // Per-process temp name: several agent sessions routinely download the same
+  // package into the same directory; a shared `.part` made them delete and
+  // rename each other's temp files (rename ENOENT / corrupt bytes).
   const tmpPath = `${filePath}.${process.pid}-${randomBytes(4).toString("hex")}.part`;
 
+  const maxAttempts = 4;
+  let currentUrl = url;
+  let lastError: unknown;
+
   try {
-    await fetchApkFile(url, tmpPath, proxy, options.onProgress);
-
-    // Publishing the finished file is a last-writer-wins rename, which is
-    // atomic: concurrent downloads produce independent temps and one wins the
-    // final name, never a half-written file. On Windows rename-over-existing
-    // throws, so unlink first there.
-    publish(tmpPath, filePath);
-
-    const sha256 = await sha256File(filePath);
-    const stat = statSync(filePath);
-
-    return {
-      filePath,
-      packageName,
-      version,
-      fileType,
-      fileSize: stat.size,
-      sha256,
-    };
-  } finally {
-    if (existsSync(tmpPath)) {
-      try { unlinkSync(tmpPath); } catch { /* ignore */ }
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        await attemptDownload(currentUrl, tmpPath, proxy, options);
+        // Publishing the finished file is a last-writer-wins rename, which is
+        // atomic: concurrent downloads produce independent temps and one wins
+        // the final name, never a half-written file.
+        publish(tmpPath, filePath);
+        const sha256 = await sha256File(filePath);
+        const stat = statSync(filePath);
+        return {
+          filePath,
+          packageName,
+          version,
+          fileType,
+          fileSize: stat.size,
+          sha256,
+        };
+      } catch (err) {
+        lastError = err;
+        clean(tmpPath);
+        if (attempt === maxAttempts || !isRetryable(err)) break;
+        // Back off (0.6s, 2.4s, 5.4s) and, for an expired URL, re-fetch a fresh
+        // signed link — the same expired URL would just fail again.
+        await sleep(600 * attempt * attempt);
+        const fresh = await options.refreshUrl?.().catch(() => undefined);
+        if (fresh && fresh !== currentUrl) currentUrl = fresh;
+      }
     }
+  } finally {
+    clean(tmpPath);
   }
+
+  const reason = lastError instanceof Error ? lastError.message : String(lastError);
+  throw new Error(
+    `Download failed after ${maxAttempts} attempts for "${packageName}": ${reason}`,
+  );
 }
 
 /** Move a completed temp file to its final name, tolerating existing targets. */

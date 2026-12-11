@@ -61,7 +61,7 @@ const program = new Command();
 program
   .name("apkpure")
   .description("APKPure CLI — search, get info, and download Android APKs")
-  .version("1.0.5");
+  .version("1.0.6");
 
 program
   .command("search")

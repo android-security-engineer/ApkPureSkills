@@ -1,5 +1,18 @@
 #!/usr/bin/env bash
 # APKPure CLI launcher — installed on PATH via the plugin's bin/ directory.
-# Self-resolves its own location so it works from any cache path.
-DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+#
+# Resolves the *real* path of this script so it works both from a cache path and
+# through a symlink on PATH (a plain BASH_SOURCE dirname points at the symlink's
+# directory, not the script's, and would miss dist/).
+set -u
+SRC="${BASH_SOURCE[0]}"
+while [ -L "$SRC" ]; do
+  DIR="$(cd "$(dirname "$SRC")" && pwd)"
+  SRC="$(readlink "$SRC")"
+  case "$SRC" in
+    /*) ;;
+    *) SRC="$DIR/$SRC" ;;
+  esac
+done
+DIR="$(cd "$(dirname "$SRC")" && pwd)"
 exec node "$DIR/../dist/cli.cjs" "$@"

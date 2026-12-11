@@ -24,12 +24,18 @@ interface AppDetail extends AppInfo {
      * there's no separate per-architecture download to choose from via this API.
      */
     nativeCode?: string[];
+    /** Expected byte size of the asset, from the API (used to detect truncation). */
+    fileSize?: number;
+    /** Expected SHA-256 of the asset, from the API (used to detect corruption). */
+    sha256?: string;
 }
 interface AppVersionVariant {
     downloadUrl: string;
     fileSize?: string;
     type: "apk" | "xapk" | "apks";
     nativeCode?: string[];
+    /** Expected SHA-256 from the API, when the response carries it. */
+    sha256?: string;
 }
 interface AppVersion {
     version: string;
@@ -42,6 +48,8 @@ interface AppVersion {
     whatsNew?: string;
     /** All ABI/package assets returned for this release, when there is more than one. */
     variants?: AppVersionVariant[];
+    /** Expected SHA-256 of the primary asset, when the API carries it. */
+    sha256?: string;
 }
 interface SearchResult {
     apps: AppInfo[];
@@ -53,6 +61,15 @@ interface DownloadOptions {
     version?: string;
     fileName?: string;
     onProgress?: (downloaded: number, total: number) => void;
+    /**
+     * Expected size/SHA-256 from the API. When present, the downloader verifies
+     * the file end to end and re-downloads a corrupt result, rather than trusting
+     * a CDN that can serve a truncated body or an error page with a 200.
+     */
+    expectedSize?: number;
+    expectedSha256?: string;
+    /** Re-fetch the download URL between attempts (CDN URLs expire). */
+    refreshUrl?: () => Promise<string | undefined>;
 }
 interface DownloadResult {
     filePath: string;
@@ -255,6 +272,8 @@ interface MobileVersionEntry {
         url?: string;
         type?: string;
         size?: number | string;
+        sha1?: string;
+        file_sha256?: string;
     };
 }
 

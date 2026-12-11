@@ -97,6 +97,8 @@ export interface MobileVersionEntry {
     url?: string;
     type?: string;
     size?: number | string;
+    sha1?: string;
+    file_sha256?: string;
   };
 }
 

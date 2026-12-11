@@ -2591,77 +2591,102 @@ import { mkdirSync as mkdirSync3, renameSync, statSync as statSync2, unlinkSync,
 import { join as join5 } from "path";
 import { randomBytes } from "crypto";
 var ANDROID_UA = "Dalvik/2.1.0 (Linux; U; Android 14; SM-G955F Build/AP2A.240805.005)";
-async function fetchApkFile(url, tmpPath, proxy, onProgress) {
-  const clean = () => {
-    if (existsSync(tmpPath)) {
-      try {
-        unlinkSync(tmpPath);
-      } catch {
-      }
-    }
-  };
-  let lastError;
-  for (let attempt = 0; attempt < 2; attempt++) {
+var RETRYABLE_HTTP = /* @__PURE__ */ new Set([403, 404, 408, 425, 429, 500, 502, 503, 504]);
+var sleep3 = (ms) => new Promise((r) => setTimeout(r, ms));
+function clean(tmpPath) {
+  if (existsSync(tmpPath)) {
     try {
-      await downloadFile(url, tmpPath, {
-        headers: { "User-Agent": ANDROID_UA, Accept: "*/*" },
-        proxy,
-        onProgress
-      });
-      return;
-    } catch (err) {
-      lastError = err;
-      clean();
-      if (attempt === 0) await new Promise((r) => setTimeout(r, 800));
+      unlinkSync(tmpPath);
+    } catch {
     }
   }
-  let webError;
-  for (let attempt = 0; attempt < 2; attempt++) {
+}
+function isRetryable(err) {
+  const m = err instanceof Error ? err.message : String(err);
+  if (/EACCES|ENOSPC|EISDIR/.test(m)) return false;
+  const status = Number(m.match(/Download failed: HTTP (\d{3})/)?.[1] ?? 0);
+  if (status) return RETRYABLE_HTTP.has(status);
+  return true;
+}
+async function attemptDownload(url, tmpPath, proxy, options) {
+  try {
+    await downloadFile(url, tmpPath, {
+      headers: { "User-Agent": ANDROID_UA, Accept: "*/*" },
+      proxy,
+      onProgress: options.onProgress
+    });
+  } catch (err) {
+    clean(tmpPath);
     try {
       await webDownload(url, tmpPath, {
         headers: { "User-Agent": ANDROID_UA, Accept: "*/*" },
         proxy,
-        onProgress
+        onProgress: options.onProgress
       });
-      return;
-    } catch (err) {
-      webError = err;
-      clean();
-      if (attempt === 0) await new Promise((r) => setTimeout(r, 1200));
+    } catch (webErr) {
+      clean(tmpPath);
+      const direct = err instanceof Error ? err.message : String(err);
+      const web = webErr instanceof Error ? webErr.message : String(webErr);
+      throw new Error(direct && direct !== web ? `${web} (direct: ${direct})` : web);
     }
   }
-  const reason = webError instanceof Error ? webError.message : String(webError);
-  const prior = lastError instanceof Error ? lastError.message : "";
-  throw new Error(
-    prior && prior !== reason ? `${reason} (direct attempt: ${prior})` : reason
-  );
+  if (!existsSync(tmpPath)) throw new Error("Download produced no file");
+  const size = statSync2(tmpPath).size;
+  if (options.expectedSize && size !== options.expectedSize) {
+    clean(tmpPath);
+    throw new Error(
+      `Size mismatch: got ${size} bytes, expected ${options.expectedSize}`
+    );
+  }
+  if (options.expectedSha256) {
+    const actual = await sha256File(tmpPath);
+    if (actual.toLowerCase() !== options.expectedSha256.toLowerCase()) {
+      clean(tmpPath);
+      throw new Error(
+        `SHA-256 mismatch: got ${actual}, expected ${options.expectedSha256}`
+      );
+    }
+  }
 }
 async function downloadApk(url, packageName, version, fileType, options, proxy = "") {
   mkdirSync3(options.outputDir, { recursive: true });
   const fileName = options.fileName ?? `${packageName}-${version}.${fileType}`;
   const filePath = join5(options.outputDir, fileName);
   const tmpPath = `${filePath}.${process.pid}-${randomBytes(4).toString("hex")}.part`;
+  const maxAttempts = 4;
+  let currentUrl = url;
+  let lastError;
   try {
-    await fetchApkFile(url, tmpPath, proxy, options.onProgress);
-    publish(tmpPath, filePath);
-    const sha256 = await sha256File(filePath);
-    const stat = statSync2(filePath);
-    return {
-      filePath,
-      packageName,
-      version,
-      fileType,
-      fileSize: stat.size,
-      sha256
-    };
-  } finally {
-    if (existsSync(tmpPath)) {
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
-        unlinkSync(tmpPath);
-      } catch {
+        await attemptDownload(currentUrl, tmpPath, proxy, options);
+        publish(tmpPath, filePath);
+        const sha256 = await sha256File(filePath);
+        const stat = statSync2(filePath);
+        return {
+          filePath,
+          packageName,
+          version,
+          fileType,
+          fileSize: stat.size,
+          sha256
+        };
+      } catch (err) {
+        lastError = err;
+        clean(tmpPath);
+        if (attempt === maxAttempts || !isRetryable(err)) break;
+        await sleep3(600 * attempt * attempt);
+        const fresh = await options.refreshUrl?.().catch(() => void 0);
+        if (fresh && fresh !== currentUrl) currentUrl = fresh;
       }
     }
+  } finally {
+    clean(tmpPath);
   }
+  const reason = lastError instanceof Error ? lastError.message : String(lastError);
+  throw new Error(
+    `Download failed after ${maxAttempts} attempts for "${packageName}": ${reason}`
+  );
 }
 function publish(tmpPath, filePath) {
   try {
@@ -3170,7 +3195,8 @@ function mapMobileVariant(entry) {
     downloadUrl,
     fileSize: entry.asset?.size === void 0 ? void 0 : String(entry.asset.size),
     type: versionType(entry.asset?.type),
-    nativeCode: entry.native_code
+    nativeCode: entry.native_code,
+    sha256: entry.asset?.file_sha256
   };
 }
 function explainFailure(label, err) {
@@ -3443,7 +3469,9 @@ var ApkPure = class {
         downloadUrl: d.asset?.url ?? "",
         fileType: d.asset?.type?.toLowerCase() ?? "apk",
         screenshots: extractScreenshotUrls(d.screenshots),
-        nativeCode: d.native_code
+        nativeCode: d.native_code,
+        fileSize: d.asset?.size === void 0 ? void 0 : Number(d.asset.size) || void 0,
+        sha256: d.asset?.file_sha256
       };
     } catch (err) {
       if (useFallback(this.config)) {
@@ -3492,6 +3520,8 @@ var ApkPure = class {
     const version = options.version ?? detail.version;
     let downloadUrl = detail.downloadUrl;
     let fileType = detail.fileType;
+    let expectedSize = detail.fileSize;
+    let expectedSha256 = detail.sha256;
     if (options.version && options.version !== detail.version) {
       const versions = await this.getVersions(packageName);
       const target = versions.find((v) => v.version === options.version);
@@ -3510,8 +3540,28 @@ var ApkPure = class {
         if (directUrl) downloadUrl = directUrl;
       }
       fileType = target.type;
+      const size = target.fileSize ? Number(target.fileSize) : NaN;
+      if (Number.isFinite(size) && size > 0) expectedSize = size;
+      expectedSha256 = target.sha256 ?? expectedSha256;
     }
-    return downloadApk(downloadUrl, packageName, version, fileType, options, this.config.proxy);
+    if (options.version && options.version !== detail.version && !expectedSha256) {
+      expectedSize = void 0;
+    }
+    return downloadApk(downloadUrl, packageName, version, fileType, {
+      ...options,
+      expectedSize: options.expectedSize ?? expectedSize,
+      expectedSha256: options.expectedSha256 ?? expectedSha256,
+      // CDN links are signed and short-lived; on a retry, re-ask the API for a
+      // fresh URL instead of hammering an expired one.
+      refreshUrl: options.refreshUrl ?? (async () => {
+        try {
+          const fresh = await this.mobile.getDetail(packageName);
+          return fresh.app_detail?.asset?.url;
+        } catch {
+          return void 0;
+        }
+      })
+    }, this.config.proxy);
   }
   async trending() {
     await this.ensureReady();

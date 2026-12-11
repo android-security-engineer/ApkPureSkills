@@ -260,9 +260,20 @@ if [ "${SKIP_DOWNLOAD:-0}" != "1" ]; then
       if [ "$rc" -ne 0 ] || [ ! -s "$file" ]; then bad "download $pkg #$i (rc=$rc file=$file)"; continue; fi
       if [ "$(sha256sum "$file" | cut -d' ' -f1)" != "$sha" ]; then bad "download $pkg #$i sha mismatch"; continue; fi
       # container-level check: APK/XAPK are ZIPs with AndroidManifest.xml inside
-      if zip_ok "$file"
-      then ok "download $pkg #$i ($(du -h "$file" | cut -f1)) sha+zip ok"
-      else bad "download $pkg #$i corrupted container"; fi
+      if ! zip_ok "$file"; then bad "download $pkg #$i corrupted container"; continue; fi
+      # End-to-end integrity: the API states the asset's SHA-256 and size; the
+      # file on disk must match both — this is what proves a CDN hiccup did not
+      # silently truncate or corrupt the download.
+      api_sha=$("${BIN[@]}" info "$pkg" --json 2>/dev/null | node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{try{const d=JSON.parse(s);process.stdout.write(d.sha256||"")}catch{}})')
+      api_size=$("${BIN[@]}" info "$pkg" --json 2>/dev/null | node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{try{const d=JSON.parse(s);process.stdout.write(String(d.fileSize||0))}catch{}})')
+      disk_size=$(wc -c < "$file" | tr -d ' ')
+      if [ -n "$api_sha" ] && [ "$api_sha" != "$sha" ]; then
+        bad "download $pkg #$i sha != API-declared ($api_sha)"
+      elif [ "$api_size" != "0" ] && [ "$api_size" != "$disk_size" ]; then
+        bad "download $pkg #$i size $disk_size != API-declared $api_size"
+      else
+        ok "download $pkg #$i ($(du -h "$file" | cut -f1)) sha+size+zip ok (matches API)"
+      fi
     done
   done
 

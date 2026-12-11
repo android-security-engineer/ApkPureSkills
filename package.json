@@ -1,6 +1,6 @@
 {
   "name": "apkpure",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "CLI tool to search, get info, and download Android APKs from APKPure",
   "type": "module",
   "main": "./dist/index.cjs",
